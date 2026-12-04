@@ -179,6 +179,16 @@ class BestpayBDVController(http.Controller):
         # Antes de mostrar el monto al usuario, refrescamos con la tasa BCV del día
         transaction._bestpay_action_recalculate_jit_ves()
 
+        # Cuando el checkout se muestra dentro de la página de BestPay, se
+        # ocultan el header/fondo propios de BDV para que se sienta nativo.
+        embedded = str(kw.get('embedded') or '').strip().lower() in (
+            '1', 'true', 'yes', 'si', 'sí',
+        )
+        brand_color = (
+            transaction.partner_id.sudo().bestpay_checkout_primary_color
+            or '#0033a0'
+        )
+
         # --- NUEVA LÓGICA DE ENRUTAMIENTO ---
         method_code = transaction.payment_method_id.code
 
@@ -187,6 +197,8 @@ class BestpayBDVController(http.Controller):
             return request.render('bestpay_bdv.c2p_checkout_form', {
                 'transaction': transaction,
                 'hash': hash,
+                'embedded': embedded,
+                'brand_color': brand_color,
             })
         else:
             # --- 🎨 DATOS DEL COMERCIO PARA EL CHECKOUT ---
@@ -198,9 +210,15 @@ class BestpayBDVController(http.Controller):
                 else transaction.partner_id.sudo()
             )
 
-            # Si el merchant principal no tiene QR configurado, evaluar si está en el partner de la transacción
-            if not merchant.bestpay_pagomovil_qr and transaction.partner_id.sudo().bestpay_pagomovil_qr:
-                merchant = transaction.partner_id.sudo()
+            # Si el merchant principal no tiene datos de Pago Móvil, usar los
+            # del cliente API de la transacción (el comercio real).
+            tx_merchant = transaction.partner_id.sudo()
+            if not merchant.bestpay_pagomovil_qr and (
+                tx_merchant.bestpay_pagomovil_qr
+                or tx_merchant.bestpay_pagomovil_telefono
+                or tx_merchant.bestpay_pagomovil_rif
+            ):
+                merchant = tx_merchant
 
             _logger.warning(
                 f"🔍 DEBUG QR: TX={transaction.id} | Merchant ID={merchant.id} | "
@@ -247,6 +265,8 @@ class BestpayBDVController(http.Controller):
                 'transaction': transaction,
                 'hash': hash,
                 'comercio': comercio_data,
+                'embedded': embedded,
+                'brand_color': brand_color,
             })
 
     # =====================================================

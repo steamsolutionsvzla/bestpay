@@ -1,6 +1,6 @@
 {
     'name': 'BestPay - Banco de Venezuela',
-    'version': '19.0.1.1.0',
+    'version': '19.0.1.4.0',
     'category': 'Accounting/Payment',
     'summary': 'Integración con Banco de Venezuela para BestPay',
     'author': 'Samuel Guillén',

@@ -58,6 +58,13 @@ class ResPartner(models.Model):
         string="Bancos/Pasarelas Permitidas",
         domain="[('is_bestpay_provider', '=', True)]"
     )
+    bestpay_selector_enabled = fields.Boolean(
+        string="Habilitar selector de métodos de pago",
+        default=False,
+        help="Permite generar links de pago con la página de selección de "
+             "métodos de BestPay. Si está desactivado, el cliente sigue "
+             "usando el flujo directo con provider + payment_method.",
+    )
 
     # =========================================================================
     # 🔔 CONFIGURACIÓN DE WEBHOOK Y CIFRADO (Core BestPay)
@@ -238,6 +245,75 @@ class PaymentTransaction(models.Model):
         readonly=True,
         help="Motivo ingresado por el cliente al cancelar la transacción vía API."
     )
+
+    # =========================================================================
+    # LINK DE PAGO CON SELECCIÓN DE MÉTODO
+    # =========================================================================
+    bestpay_session_id = fields.Many2one(
+        'bestpay.checkout.session',
+        string="Sesión de Checkout BestPay",
+        index=True,
+        ondelete='set null',
+        copy=False,
+        readonly=True,
+        help="Orden de pago desde la que nació esta transacción cuando el "
+             "pagador eligió el método en el selector de BestPay.",
+    )
+    bestpay_method_key = fields.Char(
+        string="Clave del Método (proveedor:método)",
+        index=True,
+        copy=False,
+        readonly=True,
+        help="Identificador estable del método elegido, por ejemplo "
+             "bdv:bdv_c2p o mer:mer_boton.",
+    )
+    bestpay_session_link = fields.Char(
+        string="Link de la Orden",
+        compute='_compute_bestpay_session_link',
+        help="Link del selector de métodos desde el que nació esta "
+             "transacción. Solo aplica a pagos con selección de método.",
+    )
+    bestpay_selection_source = fields.Selection(
+        selection=[
+            ('direct', 'Directo (tercero)'),
+            ('hosted_selector', 'Selector BestPay'),
+        ],
+        string="Origen de la selección",
+        default='direct',
+        readonly=True,
+        copy=False,
+    )
+
+    def _compute_bestpay_session_link(self):
+        for transaction in self:
+            transaction.bestpay_session_link = (
+                transaction.bestpay_session_id.checkout_url
+                if transaction.bestpay_session_id else False
+            )
+
+    def _bestpay_get_checkout_url(self):
+        """URL pública donde el pagador continúa el pago.
+
+        Los módulos satélites pueden sobrescribir este método para devolver
+        la URL de su banco. El core solo conoce los campos de link públicos.
+        """
+        self.ensure_one()
+        return (
+            getattr(self, 'payment_link', False)
+            or getattr(self, 'payment_link_client_mer', False)
+            or False
+        )
+
+    def write(self, vals):
+        res = super(PaymentTransaction, self).write(vals)
+        # Cuando un banco confirma el pago, la sesión se cierra y los demás
+        # intentos de la misma orden dejan de estar disponibles. Esto cubre
+        # BDV (conciliación y C2P) y Mercantil sin tocar sus módulos.
+        if vals.get('state') == 'done':
+            for tx in self:
+                if tx.bestpay_session_id:
+                    tx.bestpay_session_id.sudo()._bestpay_mark_paid(tx)
+        return res
 
     bestpay_unpaid_reason = fields.Text(
         string="Motivo paso a No pagado",

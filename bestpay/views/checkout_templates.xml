@@ -1,0 +1,574 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <data>
+        <!-- ========================================================= -->
+        <!-- SELECTOR DE MÉTODO DE PAGO                                -->
+        <!-- ========================================================= -->
+        <template id="checkout_selector" name="BestPay Checkout Selector">
+            <html>
+                <head>
+                    <meta charset="utf-8"/>
+                    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+                    <title>Pagar - <t t-esc="merchant_name"/></title>
+                    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet"/>
+                    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet"/>
+                    <style>
+                        body {
+                            background: linear-gradient(135deg, #071E42 0%, #0B2A5B 100%);
+                            min-height: 100vh;
+                            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+                            color: #1f2937;
+                        }
+                        .checkout-card {
+                            border: none;
+                            border-radius: 20px;
+                            box-shadow: 0 20px 60px rgba(0, 0, 0, .30);
+                            overflow: hidden;
+                        }
+                        .checkout-header {
+                            background: linear-gradient(135deg, #0A6CFF 0%, #0857D6 100%);
+                            color: #fff;
+                            border-bottom: 5px solid #0B2A5B;
+                            padding: 28px 24px;
+                            text-align: center;
+                        }
+                        .checkout-logo {
+                            max-height: 56px;
+                            max-width: 180px;
+                            object-fit: contain;
+                            background: #fff;
+                            border-radius: 10px;
+                            padding: 6px 10px;
+                            margin-bottom: 12px;
+                        }
+                        .amount-box {
+                            background: #f8f9fa;
+                            border: 2px solid #e9ecef;
+                            border-radius: 15px;
+                            padding: 20px;
+                            text-align: center;
+                            margin-bottom: 22px;
+                        }
+                        .amount-label {
+                            font-size: .75rem;
+                            letter-spacing: .08em;
+                            text-transform: uppercase;
+                            color: #64748b;
+                            font-weight: 700;
+                        }
+                        .amount-value {
+                            font-size: 2rem;
+                            font-weight: 800;
+                            color: #0A6CFF;
+                            line-height: 1.15;
+                        }
+                        .amount-ves {
+                            color: #059669;
+                            font-weight: 700;
+                            margin-top: 4px;
+                        }
+                        .amount-rate {
+                            color: #64748b;
+                            font-size: .82rem;
+                            margin-top: 6px;
+                        }
+                        .amount-reference {
+                            color: #475569;
+                            font-size: .88rem;
+                            margin-top: 10px;
+                        }
+                        .method-form {
+                            margin-bottom: 12px;
+                        }
+                        .method-button {
+                            width: 100%;
+                            border: 1.5px solid #dbe3ee;
+                            background: #fff;
+                            border-radius: 14px;
+                            padding: 15px 16px;
+                            display: flex;
+                            align-items: center;
+                            gap: 14px;
+                            text-align: left;
+                            transition: all .2s ease;
+                        }
+                        .method-button:hover,
+                        .method-button:focus {
+                            border-color: #0A6CFF;
+                            background: #f0f7ff;
+                            box-shadow: 0 8px 22px rgba(15, 23, 42, .10);
+                            transform: translateY(-1px);
+                            outline: none;
+                        }
+                        .method-icon {
+                            width: 44px;
+                            height: 44px;
+                            border-radius: 12px;
+                            background: #E8F1FF;
+                            color: #0A6CFF;
+                            display: flex;
+                            align-items: center;
+                            justify-content: center;
+                            font-size: 1.15rem;
+                            flex: 0 0 44px;
+                        }
+                        .method-text {
+                            flex: 1 1 auto;
+                            min-width: 0;
+                        }
+                        .method-name {
+                            display: block;
+                            font-weight: 700;
+                            font-size: 1rem;
+                            color: #0f172a;
+                        }
+                        .method-description {
+                            display: block;
+                            font-size: .84rem;
+                            color: #64748b;
+                            margin-top: 2px;
+                        }
+                        .method-badge {
+                            display: inline-block;
+                            font-size: .68rem;
+                            font-weight: 700;
+                            letter-spacing: .02em;
+                            color: #0857D6;
+                            background: #E8F1FF;
+                            border-radius: 999px;
+                            padding: 2px 8px;
+                            margin-top: 6px;
+                        }
+                        .method-arrow {
+                            color: #94a3b8;
+                            flex: 0 0 auto;
+                        }
+                        .security-note {
+                            font-size: .78rem;
+                            color: #64748b;
+                            text-align: center;
+                            margin-top: 18px;
+                            margin-bottom: 0;
+                        }
+                        .expiry-note {
+                            font-size: .8rem;
+                            color: #64748b;
+                            text-align: center;
+                            margin-top: 10px;
+                            margin-bottom: 0;
+                        }
+                    </style>
+                </head>
+                <body>
+                    <div class="container py-4 py-md-5">
+                        <div class="row justify-content-center">
+                            <div class="col-md-8 col-lg-6">
+                                <div class="card checkout-card">
+                                    <div class="checkout-header">
+                                        <t t-if="logo_url">
+                                            <img t-att-src="logo_url" class="checkout-logo" alt="Logo"/>
+                                        </t>
+                                        <h3 class="mb-1">
+                                            <i class="fa fa-shield me-2"></i>
+                                            Pasarela de Pago Seguro
+                                        </h3>
+                                        <p class="mb-0 opacity-75">
+                                            <t t-esc="merchant_name"/>
+                                        </p>
+                                    </div>
+                                    <div class="card-body p-4">
+                                        <t t-if="merchant_message">
+                                            <div class="mb-3 small text-muted">
+                                                <t t-out="merchant_message"/>
+                                            </div>
+                                        </t>
+
+                                        <div class="amount-box">
+                                            <div class="amount-label">Monto a Cancelar</div>
+                                            <div class="amount-value">
+                                                <t t-esc="amount_display"/>
+                                            </div>
+                                            <t t-if="amount_ves_display">
+                                                <div class="amount-ves">
+                                                    <t t-esc="amount_ves_display"/>
+                                                </div>
+                                            </t>
+                                            <t t-if="rate_display">
+                                                <div class="amount-rate">
+                                                    Tasa BCV: <t t-esc="rate_display"/> Bs/USD
+                                                </div>
+                                            </t>
+                                            <div class="amount-reference">
+                                                Referencia: <strong><t t-esc="reference"/></strong>
+                                            </div>
+                                        </div>
+
+                                        <t t-if="page_state == 'in_progress'">
+                                            <div class="alert alert-info py-2 small">
+                                                <i class="fa fa-info-circle me-1"/>
+                                                Tienes un pago en proceso. Puedes
+                                                continuar con el método elegido o
+                                                seleccionar otro.
+                                            </div>
+                                        </t>
+
+                                        <t t-if="error">
+                                            <div class="alert alert-danger py-2 small">
+                                                <i class="fa fa-exclamation-triangle me-1"/>
+                                                <t t-esc="error"/>
+                                            </div>
+                                        </t>
+
+                                        <h6 class="fw-bold mb-3">Elige cómo pagar</h6>
+
+                                        <t t-if="methods">
+                                            <t t-foreach="methods" t-as="method">
+                                                <form method="post"
+                                                      class="method-form"
+                                                      t-attf-action="/pago/bestpay/checkout/{{ session.uuid_hash }}/select">
+                                                    <input type="hidden"
+                                                           name="method_key"
+                                                           t-att-value="method['key']"/>
+                                                    <button type="submit"
+                                                            class="method-button">
+                                                        <span class="method-icon">
+                                                            <i t-attf-class="fa {{ method['icon'] }}"/>
+                                                        </span>
+                                                        <span class="method-text">
+                                                            <span class="method-name">
+                                                                <t t-esc="method['name']"/>
+                                                            </span>
+                                                            <t t-if="method['description']">
+                                                                <span class="method-description">
+                                                                    <t t-esc="method['description']"/>
+                                                                </span>
+                                                            </t>
+                                                            <t t-if="method['badge']">
+                                                                <span class="method-badge">
+                                                                    <t t-esc="method['badge']"/>
+                                                                </span>
+                                                            </t>
+                                                        </span>
+                                                        <span class="method-arrow">
+                                                            <i class="fa fa-chevron-right"/>
+                                                        </span>
+                                                    </button>
+                                                </form>
+                                            </t>
+                                        </t>
+                                        <t t-else="">
+                                            <div class="alert alert-warning py-2 small">
+                                                No hay métodos de pago disponibles
+                                                en este momento. Contacta al
+                                                comercio.
+                                            </div>
+                                        </t>
+
+                                        <t t-if="expires_display">
+                                            <p class="expiry-note">
+                                                <i class="fa fa-clock me-1"/>
+                                                Este link vence el
+                                                <t t-esc="expires_display"/>
+                                            </p>
+                                        </t>
+                                        <p class="security-note">
+                                            <i class="fa fa-lock me-1"/>
+                                            Pago seguro procesado por BestPay
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </body>
+            </html>
+        </template>
+
+        <!-- ========================================================= -->
+        <!-- FORMULARIO DEL MÉTODO A PANTALLA COMPLETA                 -->
+        <!-- ========================================================= -->
+        <template id="checkout_embedded" name="BestPay Checkout Embedded">
+            <html>
+                <head>
+                    <meta charset="utf-8"/>
+                    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+                    <title>Pagar - <t t-esc="merchant_name"/></title>
+                    <style>
+                        html, body {
+                            margin: 0;
+                            padding: 0;
+                            width: 100%;
+                            height: 100%;
+                            background: #eef2f7;
+                        }
+                        .bp-frame {
+                            position: fixed;
+                            inset: 0;
+                            width: 100%;
+                            height: 100%;
+                            border: 0;
+                            display: block;
+                            background: #eef2f7;
+                        }
+                    </style>
+                </head>
+                <body>
+                    <iframe id="bp-checkout-frame"
+                            class="bp-frame"
+                            t-att-src="iframe_url"
+                            title="Formulario de pago"
+                            loading="eager"
+                            referrerpolicy="no-referrer"></iframe>
+                </body>
+            </html>
+        </template>
+
+        <!-- ========================================================= -->
+        <!-- RESULTADO / ESTADOS DEL LINK                              -->
+        <!-- ========================================================= -->
+        <template id="checkout_result" name="BestPay Checkout Result">
+            <html>
+                <head>
+                    <meta charset="utf-8"/>
+                    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+                    <title>Resultado del pago - <t t-esc="merchant_name"/></title>
+                    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet"/>
+                    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet"/>
+                    <style>
+                        body {
+                            background: linear-gradient(135deg, #071E42 0%, #0B2A5B 100%);
+                            min-height: 100vh;
+                            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+                            color: #1f2937;
+                        }
+                        .result-card {
+                            border: none;
+                            border-radius: 20px;
+                            box-shadow: 0 20px 60px rgba(0, 0, 0, .30);
+                            overflow: hidden;
+                        }
+                        .result-header {
+                            background: linear-gradient(135deg, #0A6CFF 0%, #0857D6 100%);
+                            color: #fff;
+                            border-bottom: 5px solid #0B2A5B;
+                            padding: 28px 24px;
+                            text-align: center;
+                        }
+                        .result-icon {
+                            font-size: 2.6rem;
+                            margin-bottom: 10px;
+                        }
+                        .summary-box {
+                            background: #f8f9fa;
+                            border: 2px solid #e9ecef;
+                            border-radius: 15px;
+                            padding: 18px;
+                        }
+                        .summary-row {
+                            display: flex;
+                            justify-content: space-between;
+                            gap: 12px;
+                            padding: 7px 0;
+                            border-bottom: 1px dashed #e2e8f0;
+                            font-size: .9rem;
+                        }
+                        .summary-row:last-child {
+                            border-bottom: none;
+                        }
+                        .summary-label {
+                            color: #64748b;
+                        }
+                        .summary-value {
+                            font-weight: 700;
+                            text-align: right;
+                        }
+                        .btn-brand {
+                            background: #0A6CFF;
+                            border-color: #0A6CFF;
+                            color: #fff;
+                            font-weight: 700;
+                        }
+                        .btn-brand:hover {
+                            background: #0857D6;
+                            border-color: #0857D6;
+                            color: #fff;
+                        }
+                    </style>
+                </head>
+                <body>
+                    <div class="container py-4 py-md-5">
+                        <div class="row justify-content-center">
+                            <div class="col-md-8 col-lg-6">
+                                <div class="card result-card"
+                                     id="bp-result"
+                                     t-att-data-return-url="return_url or ''"
+                                     t-att-data-page-state="page_state">
+                                    <t t-if="page_state == 'paid'">
+                                        <div class="result-header">
+                                            <div class="result-icon">
+                                                <i class="fa fa-check-circle"/>
+                                            </div>
+                                            <h3 class="mb-1">Pago completado</h3>
+                                            <p class="mb-0 opacity-75">
+                                                Tu pago fue confirmado.
+                                            </p>
+                                        </div>
+                                    </t>
+                                    <t t-elif="page_state == 'expired'">
+                                        <div class="result-header">
+                                            <div class="result-icon">
+                                                <i class="fa fa-clock"/>
+                                            </div>
+                                            <h3 class="mb-1">Link vencido</h3>
+                                            <p class="mb-0 opacity-75">
+                                                Este link de pago ya no está disponible.
+                                            </p>
+                                        </div>
+                                    </t>
+                                    <t t-elif="page_state == 'cancelled'">
+                                        <div class="result-header">
+                                            <div class="result-icon">
+                                                <i class="fa fa-times-circle"/>
+                                            </div>
+                                            <h3 class="mb-1">Link cancelado</h3>
+                                            <p class="mb-0 opacity-75">
+                                                El comercio canceló esta orden.
+                                            </p>
+                                        </div>
+                                    </t>
+                                    <t t-elif="page_state == 'superseded'">
+                                        <div class="result-header">
+                                            <div class="result-icon">
+                                                <i class="fa fa-sync-alt"/>
+                                            </div>
+                                            <h3 class="mb-1">Link reemplazado</h3>
+                                            <p class="mb-0 opacity-75">
+                                                Se generó un nuevo link para esta orden.
+                                            </p>
+                                        </div>
+                                    </t>
+                                    <t t-else="">
+                                        <div class="result-header">
+                                            <div class="result-icon">
+                                                <i class="fa fa-exclamation-triangle"/>
+                                            </div>
+                                            <h3 class="mb-1">No se pudo procesar</h3>
+                                            <p class="mb-0 opacity-75">
+                                                Revisa el mensaje e intenta nuevamente.
+                                            </p>
+                                        </div>
+                                    </t>
+
+                                    <div class="card-body p-4">
+                                        <t t-if="page_state == 'paid'">
+                                            <p class="text-muted small mb-3">
+                                                El pago fue procesado correctamente.
+                                                Puedes volver al comercio.
+                                            </p>
+                                        </t>
+                                        <t t-elif="page_state == 'expired'">
+                                            <p class="text-muted small mb-3">
+                                                Por seguridad, los links vencen a las
+                                                48 horas. Solicita un nuevo link al
+                                                comercio.
+                                            </p>
+                                        </t>
+                                        <t t-elif="page_state == 'cancelled'">
+                                            <p class="text-muted small mb-3">
+                                                Si necesitas pagar, solicita un nuevo
+                                                link al comercio.
+                                            </p>
+                                        </t>
+                                        <t t-elif="page_state == 'superseded'">
+                                            <p class="text-muted small mb-3">
+                                                Usa el link más reciente que te envió
+                                                el comercio.
+                                            </p>
+                                        </t>
+                                        <t t-else="">
+                                            <p class="text-muted small mb-3">
+                                                <t t-esc="error or 'Ocurrió un error inesperado.'"/>
+                                            </p>
+                                        </t>
+
+                                        <div class="summary-box mb-3">
+                                            <div class="summary-row">
+                                                <span class="summary-label">Comercio</span>
+                                                <span class="summary-value">
+                                                    <t t-esc="merchant_name"/>
+                                                </span>
+                                            </div>
+                                            <div class="summary-row">
+                                                <span class="summary-label">Referencia</span>
+                                                <span class="summary-value">
+                                                    <t t-esc="reference"/>
+                                                </span>
+                                            </div>
+                                            <div class="summary-row">
+                                                <span class="summary-label">Monto</span>
+                                                <span class="summary-value">
+                                                    <t t-esc="amount_display"/>
+                                                </span>
+                                            </div>
+                                            <t t-if="amount_ves_display">
+                                                <div class="summary-row">
+                                                    <span class="summary-label">Equivalente</span>
+                                                    <span class="summary-value">
+                                                        <t t-esc="amount_ves_display"/>
+                                                    </span>
+                                                </div>
+                                            </t>
+                                            <t t-if="selected_method_label">
+                                                <div class="summary-row">
+                                                    <span class="summary-label">Método</span>
+                                                    <span class="summary-value">
+                                                        <t t-esc="selected_method_label"/>
+                                                    </span>
+                                                </div>
+                                            </t>
+                                        </div>
+
+                                        <div class="d-grid gap-2">
+                                            <t t-if="return_url">
+                                                <a t-att-href="return_url"
+                                                   class="btn btn-brand btn-lg">
+                                                    Volver al comercio
+                                                    <i class="fa fa-arrow-right ms-1"/>
+                                                </a>
+                                            </t>
+                                            <t t-if="page_state in ('error', 'in_progress')">
+                                                <a t-attf-href="/pago/bestpay/checkout/{{ session.uuid_hash }}"
+                                                   class="btn btn-outline-secondary">
+                                                    Volver a intentar
+                                                </a>
+                                            </t>
+                                        </div>
+
+                                        <p class="text-center text-muted small mt-3 mb-0">
+                                            <i class="fa fa-lock me-1"/>
+                                            Procesado por BestPay
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <t t-if="page_state == 'paid' and return_url">
+                        <script type="text/javascript">
+                            (function () {
+                                var card = document.getElementById('bp-result');
+                                var target = card ? card.getAttribute('data-return-url') : null;
+                                if (target) {
+                                    setTimeout(function () {
+                                        window.location.href = target;
+                                    }, 10000);
+                                }
+                            })();
+                        </script>
+                    </t>
+                </body>
+            </html>
+        </template>
+    </data>
+</odoo>

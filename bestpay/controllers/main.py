@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 from odoo import http, fields
 from odoo.http import request
+from odoo.exceptions import UserError
 import json
 import logging
 import base64
 import binascii
 from datetime import datetime, timezone
 
+from ..services.checkout_service import BestPayCheckoutService
 from ..utils.api_logger import api_call_logger
 from ..utils.business_logger import log_business_error
 
@@ -174,6 +176,78 @@ class BestPayApiController(http.Controller):
 
         return response
 
+    @staticmethod
+    def _bestpay_is_selection_request(data):
+        value = data.get('selection') if isinstance(data, dict) else None
+        if isinstance(value, bool):
+            return value
+        return str(value or '').strip().lower() in (
+            '1', 'true', 'yes', 'on', 'si', 'sí',
+        )
+
+    def _bestpay_create_checkout_session(self, partner, data):
+        """Crea o reutiliza la orden liviana y devuelve el link del selector."""
+        try:
+            service = BestPayCheckoutService(request.env)
+            session = service.create_session(partner, data)
+        except UserError as error:
+            try:
+                log_business_error(
+                    request.env,
+                    'create_checkout_session',
+                    input_data={
+                        'cliente': partner.name,
+                        'external_reference': data.get('external_reference'),
+                    },
+                    output_data=str(error),
+                    is_error=False,
+                    http=True,
+                    meta={'cliente': partner.name},
+                )
+            except Exception:
+                _logger.exception(
+                    '[API] No se pudo registrar el rechazo del selector.')
+            response = self._bestpay_standard_response(
+                status='error',
+                message=str(error),
+                transaction_status='error',
+            )
+            return self._bestpay_encrypt_or_error(response, partner)
+        except Exception as error:
+            _logger.exception(
+                '[API] Error inesperado creando la sesión de checkout: %s',
+                error,
+            )
+            try:
+                log_business_error(
+                    request.env,
+                    'create_checkout_session',
+                    input_data={
+                        'cliente': partner.name,
+                        'external_reference': data.get('external_reference'),
+                    },
+                    output_data=(
+                        'Error inesperado creando la sesión de checkout: %s'
+                        % error
+                    ),
+                    exc=error,
+                    is_error=True,
+                    http=True,
+                    meta={'cliente': partner.name},
+                )
+            except Exception:
+                _logger.exception(
+                    '[API] No se pudo registrar el error del selector.')
+            response = self._bestpay_standard_response(
+                status='error',
+                message='No se pudo crear el link de pago.',
+                transaction_status='error',
+            )
+            return self._bestpay_encrypt_or_error(response, partner)
+
+        return self._bestpay_encrypt_or_error(
+            service.serialize_session(session), partner)
+
     @http.route('/api/v1/transaction/create', type='json', auth='none', methods=['POST'], csrf=False)
     @api_call_logger
     def create_transaction_api(self, **kwargs):
@@ -191,7 +265,16 @@ class BestPayApiController(http.Controller):
         kwargs.update(decrypted_data)
 
         # ========================================================================
-        # 4. RESTO DE LA LÓGICA (usa los datos descifrados)
+        # 4. LINK DE PAGO CON SELECCIÓN DE MÉTODO (OPCIONAL)
+        # ========================================================================
+        # El comercio llama a este mismo endpoint con selection=true cuando
+        # el pagador decide pagar. No se crea ninguna transacción todavía:
+        # solo una orden liviana que alimenta la página de selección.
+        if self._bestpay_is_selection_request(kwargs):
+            return self._bestpay_create_checkout_session(partner, kwargs)
+
+        # ========================================================================
+        # 5. RESTO DE LA LÓGICA (usa los datos descifrados)
         # ========================================================================
         # Leer los datos directamente de kwargs (ahora descifrados)
         provider_code = kwargs.get('provider')
@@ -446,7 +529,12 @@ class BestPayApiController(http.Controller):
                 'payment_request_payload': payload_recibido,
                 'amount_ves': monto_calculado_ves,
                 'exchange_rate_bcv': tasa_para_guardar,
-                'is_recalculable_ves': recalcular, 
+                'is_recalculable_ves': recalcular,
+                'bestpay_method_key': (
+                    f"{provider.code}:{payment_method.code}"
+                    if provider and payment_method else False
+                ),
+                'bestpay_selection_source': 'direct',
             })
         except Exception as e:
             try:

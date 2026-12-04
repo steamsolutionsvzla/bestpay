@@ -603,6 +603,19 @@ class PaymentTransactionBDV(models.Model):
         self.ensure_one()
         partner = self.bestpay_client_id or self.partner_id
         raw_url = (self.bdv_return_url_3ro or '').strip()
+
+        # Una URL relativa se resolvería contra el host de BestPay, no contra
+        # el del comercio. Se ignora y se usa el retorno por defecto del
+        # cliente API (Koole), que sí es absoluto.
+        if raw_url:
+            parts = urlsplit(raw_url)
+            if parts.scheme.lower() not in ('http', 'https') or not parts.netloc:
+                _logger.warning(
+                    "[BDV] URL de retorno relativa o inválida para TX %s "
+                    "(se ignora): %s", self.id, raw_url,
+                )
+                raw_url = ''
+
         if not raw_url and partner:
             raw_url = (partner.default_return_url_3ro or '').strip()
         if not raw_url:
@@ -1296,6 +1309,10 @@ class PaymentTransactionBDV(models.Model):
         amount = round(float(amount or 0.0), 2)
         common_domain = [
             ('provider_id.code', '=', 'bdv'),
+            # La conciliación es exclusiva de Pago Móvil. Sin este filtro, un
+            # aviso del banco podría casar con un intento C2P de la misma
+            # orden cuando el pagador probó varios métodos.
+            ('payment_method_id.code', '=', 'bdv_pagomovil'),
             ('state', 'not in', ['done', 'cancel', 'error']),
             ('create_date', '<=', notification_dt + timedelta(minutes=5)),
             (
@@ -1407,6 +1424,7 @@ class PaymentTransactionBDV(models.Model):
         if referencia:
             tx = self.sudo().search([
                 ('provider_id.code', '=', 'bdv'),
+                ('payment_method_id.code', '=', 'bdv_pagomovil'),
                 ('bdv_referencia', '=', referencia),
             ], limit=1)
             if tx and self._bdv_tx_amount_matches(tx, monto):
@@ -1426,6 +1444,7 @@ class PaymentTransactionBDV(models.Model):
 
             ref_candidates = self.sudo().search([
                 ('provider_id.code', '=', 'bdv'),
+                ('payment_method_id.code', '=', 'bdv_pagomovil'),
                 ('bdv_referencia', '!=', False),
                 ('create_date', '<=', notification_dt + timedelta(minutes=5)),
                 (

@@ -7,6 +7,14 @@
             <field name="code">bdv_pagomovil</field>
             <field name="active" eval="True"/>
             <field name="sequence">10</field>
+            <field name="bestpay_selector_mode">hosted</field>
+            <field name="bestpay_selector_label">Pago Móvil</field>
+            <field name="bestpay_selector_description">Reporta tu pago móvil y lo conciliamos</field>
+            <field name="bestpay_selector_icon">fa-mobile-alt</field>
+            <field name="bestpay_selector_badge">Sujeto a conciliación</field>
+            <field name="bestpay_selector_flow">direct_data</field>
+            <field name="bestpay_checkout_display">iframe</field>
+            <field name="bestpay_selector_sequence">10</field>
         </record>
 
         <!-- Proveedor BDV -->
@@ -39,6 +47,14 @@
             <field name="code">bdv_c2p</field>
             <field name="active" eval="True"/>
             <field name="sequence">20</field>
+            <field name="bestpay_selector_mode">hosted</field>
+            <field name="bestpay_selector_label">C2P</field>
+            <field name="bestpay_selector_description">Paga al instante con tu clave C2P</field>
+            <field name="bestpay_selector_icon">fa-bolt</field>
+            <field name="bestpay_selector_badge">Pago inmediato</field>
+            <field name="bestpay_selector_flow">otp_required</field>
+            <field name="bestpay_checkout_display">iframe</field>
+            <field name="bestpay_selector_sequence">20</field>
         </record>
 
         <!-- Actualizar el Proveedor BDV existente para incluir el nuevo método -->

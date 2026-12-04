@@ -3,3 +3,5 @@ access_bestpay_bank_notification_admin,bestpay.bank.notification.admin,model_bes
 access_bestpay_bank_notification_user,bestpay.bank.notification.user,model_bestpay_bank_notification,base.group_user,1,0,0,0
 access_event_log_system,event.log.system,model_event_log,base.group_system,1,1,1,1
 access_error_detail_system,error.detail.system,model_error_detail,base.group_system,1,1,1,1
+access_bestpay_checkout_session_system,bestpay.checkout.session.system,model_bestpay_checkout_session,base.group_system,1,1,1,1
+access_bestpay_checkout_session_user,bestpay.checkout.session.user,model_bestpay_checkout_session,base.group_user,1,0,0,0

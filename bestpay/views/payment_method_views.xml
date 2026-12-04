@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="payment_method_form_bestpay" model="ir.ui.view">
+        <field name="name">payment.method.form.bestpay</field>
+        <field name="model">payment.method</field>
+        <field name="inherit_id" ref="payment.payment_method_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//notebook" position="inside">
+                <page string="BestPay Checkout" name="bestpay_checkout">
+                    <group>
+                        <group string="Exposición">
+                            <field name="bestpay_selector_mode"/>
+                            <field name="bestpay_selector_flow"/>
+                            <field name="bestpay_checkout_display"/>
+                            <field name="bestpay_selector_sequence"/>
+                        </group>
+                        <group string="Presentación">
+                            <field name="bestpay_selector_label"/>
+                            <field name="bestpay_selector_badge"/>
+                            <field name="bestpay_selector_icon"/>
+                            <field name="bestpay_selector_description"/>
+                        </group>
+                    </group>
+                    <div class="alert alert-info" role="alert">
+                        <i class="fa fa-info-circle me-1"/>
+                        "Mostrar en el selector" agrega este método como botón
+                        en el link de pago de BestPay. "Solo link directo" lo
+                        deja fuera del selector, pero permite generar un link
+                        directo. "Oculto" no lo expone.
+                    </div>
+                </page>
+            </xpath>
+        </field>
+    </record>
+</odoo>

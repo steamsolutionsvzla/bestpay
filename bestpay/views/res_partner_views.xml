@@ -16,6 +16,9 @@
                         <group string="Permisos de Pasarelas" invisible="not is_api_client">
                             <field name="allowed_provider_ids" widget="many2many_tags" options="{'no_create': True}"/>
                         </group>
+                        <group string="Selector de Métodos de Pago (Opcional)" invisible="not is_api_client">
+                            <field name="bestpay_selector_enabled" widget="boolean_toggle"/>
+                        </group>
                         
                         <!-- ========================================== -->
                         <!-- NUEVO: Bloque de Cifrado                     -->

@@ -1,6 +1,6 @@
 {
     'name': 'BestPay',
-    'version': '19.0.1.2.0',
+    'version': '19.0.1.4.0',
     'category': 'Accounting/Payment',
     'summary': 'Módulo de integración de pagos BestPay',
     'description': 'Verificador de pagos y enlaces de pago para Steam Solutions',
@@ -15,10 +15,13 @@
         'data/cron_expire_transactions.xml',
         'data/bestpay_menus.xml',
         'data/ir_cron_event_log.xml',
+        'data/cron_expire_checkout_sessions.xml',
         'security/ir.model.access.csv',
         'views/res_partner_views.xml',
         'views/payment_transaction_views.xml',
         'views/payment_provider_views.xml',
+        'views/payment_method_views.xml',
+        'views/checkout_templates.xml',
         'views/res_currency_views.xml',
         # Event Log (captura de errores + notificaciones Telegram)
         'views/event_log_views.xml',
