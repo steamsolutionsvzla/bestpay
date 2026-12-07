@@ -8,6 +8,18 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from odoo import api, fields, models
 from odoo.exceptions import UserError
 
+from odoo.addons.bestpay.utils.business_logger import is_logged, log_business_error
+from odoo.addons.bestpay.utils.identity import (
+    document_variants,
+    normalize_document,
+    normalize_phone,
+    only_digits,
+    parse_amount,
+    parse_bank_datetime,
+    phone_variants,
+    reference_matches,
+)
+
 _logger = logging.getLogger(__name__)
 
 
@@ -207,6 +219,24 @@ class PaymentTransactionBDV(models.Model):
         # 1. Obtener credenciales del provider, pasando el partner (comercio)
         creds = provider.bdv_get_api_credentials(partner=self.partner_id)
         if not creds['api_key']:
+            log_business_error(
+                self.env,
+                'bdv_send_conciliation',
+                input_data={'tx': self.reference},
+                output_data=(
+                    'Falta configurar la API Key del BDV para el comercio %s.'
+                    % (self.partner_id.name or '-')
+                ),
+                is_error=True,
+                error_type='BDVMissingApiKey',
+                dedupe_key='bdv_missing_api_key:%s' % (self.partner_id.id or 0),
+                dedupe_minutes=60,
+                meta={
+                    'proveedor': 'bdv',
+                    'tx': self.reference,
+                    'comercio': self.partner_id.name,
+                },
+            )
             raise UserError("Falta configurar la API Key del BDV en el proveedor de pago.")
 
         # 2. Construir el payload que pide el BDV
@@ -262,54 +292,210 @@ class PaymentTransactionBDV(models.Model):
                 headers=headers,
                 timeout=15,
             )
-            response.raise_for_status()
-            respuesta = response.json()
-            _logger.info(f"[BDV] Respuesta recibida: {respuesta}")
-
-            # 5. Guardar la respuesta cruda
-            self.bank_in_log = json.dumps(respuesta, indent=2, ensure_ascii=False)
-
-            # 6. Procesar el código de respuesta del BDV
-            code = respuesta.get("code")
-            message = respuesta.get("message", "")
-
-            if code == 1000:
-                # ✅ PAGO APROBADO
-                self.write({
-                    'bdv_conciliation_state': 'approved',
-                    'bdv_conciliation_message': message,
-                    'state': 'done',
-                })
-                _logger.info(f"[BDV] ✅ TX {self.id} APROBADA por el BDV")
-                self._bestpay_trigger_webhook_3ro()
-                return True
-            elif code == 1010:
-                # ❌ PAGO RECHAZADO
-                self.write({
-                    'bdv_conciliation_state': 'rejected',
-                    'bdv_conciliation_message': message,
-                    'state': 'cancel',
-                })
-                _logger.warning(f"[BDV] ❌ TX {self.id} RECHAZADA: {message}")
-                return False
-            else:
-                # ⚠️ CÓDIGO DESCONOCIDO
-                self.write({
-                    'bdv_conciliation_state': 'error',
-                    'bdv_conciliation_message': f"Código inesperado: {code} - {message}",
-                })
-                _logger.error(f"[BDV] ⚠️ TX {self.id} código inesperado: {code}")
-                return False
-
+        except requests.exceptions.Timeout:
+            mensaje = 'El BDV tardó demasiado en responder. Intenta nuevamente.'
+            _logger.error(f"[BDV] Timeout en conciliación TX {self.id}")
+            self.write({
+                'bdv_conciliation_state': 'error',
+                'bdv_conciliation_message': mensaje,
+                'state': 'error',
+            })
+            log_business_error(
+                self.env,
+                'bdv_send_conciliation',
+                input_data={'tx': self.reference, 'url': creds.get('api_url')},
+                output_data='Timeout esperando la respuesta del BDV.',
+                is_error=True,
+                error_type='BDVTimeout',
+                dedupe_key='bdv_conciliation_timeout',
+                dedupe_minutes=15,
+                meta={
+                    'proveedor': 'bdv',
+                    'tx': self.reference,
+                    'ambiente': env_type,
+                },
+            )
+            raise UserError(mensaje)
         except requests.exceptions.RequestException as e:
-            _logger.error(f"[BDV] Error de conexión: {str(e)}")
+            mensaje = 'No se pudo conectar con el BDV. Intenta nuevamente.'
+            _logger.error(f"[BDV] Error de conexión en TX {self.id}: {str(e)}")
             self.write({
                 'bdv_conciliation_state': 'error',
                 'bdv_conciliation_message': f"Error de conexión: {str(e)}",
                 'state': 'error',
             })
-            raise UserError(f"Error de conexión con el BDV: {str(e)}")
-    
+            log_business_error(
+                self.env,
+                'bdv_send_conciliation',
+                input_data=payload,
+                output_data='Error de conexión con el BDV: %s' % e,
+                exc=e,
+                is_error=True,
+                dedupe_key='bdv_conciliation_connection',
+                dedupe_minutes=15,
+                meta={
+                    'proveedor': 'bdv',
+                    'tx': self.reference,
+                    'ambiente': env_type,
+                    'url': creds.get('api_url'),
+                },
+            )
+            raise UserError(mensaje)
+
+        # 5. Guardar la respuesta cruda (incluye el cuerpo de los errores HTTP)
+        try:
+            respuesta = response.json()
+        except ValueError:
+            respuesta = {'raw': (response.text or '')[:2000]}
+
+        _logger.info(f"[BDV] Respuesta recibida (HTTP {response.status_code}): {respuesta}")
+        self.bank_in_log = json.dumps(respuesta, indent=2, ensure_ascii=False)
+
+        # 6. Errores HTTP (400, 401, 404, 5xx, etc.)
+        if not response.ok:
+            mensaje = self._bdv_conciliation_http_error(response.status_code, respuesta)
+            _logger.error(f"[BDV] HTTP {response.status_code} en TX {self.id}: {mensaje}")
+            self.write({
+                'bdv_conciliation_state': 'error',
+                'bdv_conciliation_message': mensaje,
+                'state': 'error',
+            })
+            log_business_error(
+                self.env,
+                'bdv_send_conciliation',
+                input_data={'tx': self.reference, 'url': creds.get('api_url')},
+                output_data='El BDV respondió HTTP %s: %s' % (
+                    response.status_code, mensaje),
+                is_error=True,
+                error_type='BDVHttpError',
+                dedupe_key='bdv_conciliation_http:%s' % response.status_code,
+                dedupe_minutes=15,
+                meta={
+                    'proveedor': 'bdv',
+                    'tx': self.reference,
+                    'http_status': response.status_code,
+                },
+            )
+            raise UserError(mensaje)
+
+        # 7. Procesar el código de respuesta del BDV
+        code = str(respuesta.get("code") or '')
+        message = respuesta.get("message", "")
+
+        if code == '1000':
+            # ✅ PAGO APROBADO
+            self.write({
+                'bdv_conciliation_state': 'approved',
+                'bdv_conciliation_message': message,
+                'state': 'done',
+            })
+            _logger.info(f"[BDV] ✅ TX {self.id} APROBADA por el BDV")
+            self._bestpay_trigger_webhook_3ro()
+            return True
+        elif code == '1010':
+            # ❌ PAGO RECHAZADO / DATOS INVÁLIDOS / YA CONCILIADO
+            # La doc del BDV usa el mismo código para todos los casos; el detalle
+            # viene en `data` (Campo X invalido) o en `message`.
+            mensaje = self._bdv_conciliation_error_message(respuesta)
+            self.write({
+                'bdv_conciliation_state': 'rejected',
+                'bdv_conciliation_message': mensaje,
+                'state': 'cancel',
+            })
+            _logger.warning(f"[BDV] ❌ TX {self.id} RECHAZADA: {mensaje}")
+            # Rechazo de negocio: se registra para auditoría, pero no
+            # despierta al grupo (puede ser un dato mal tecleado).
+            log_business_error(
+                self.env,
+                'bdv_send_conciliation',
+                input_data={'tx': self.reference, 'referencia': self.bdv_referencia},
+                output_data='Pago rechazado por el BDV: %s' % mensaje,
+                is_error=False,
+                meta={'proveedor': 'bdv', 'tx': self.reference},
+            )
+            return False
+        else:
+            # ⚠️ CÓDIGO DESCONOCIDO
+            mensaje = f"Código inesperado: {code} - {message}"
+            self.write({
+                'bdv_conciliation_state': 'error',
+                'bdv_conciliation_message': mensaje,
+            })
+            _logger.error(f"[BDV] ⚠️ TX {self.id} código inesperado: {code}")
+            log_business_error(
+                self.env,
+                'bdv_send_conciliation',
+                input_data={'tx': self.reference},
+                output_data=(
+                    'El BDV devolvió un código inesperado %s: %s'
+                    % (code, message)
+                ),
+                is_error=True,
+                error_type='BDVUnexpectedCode',
+                dedupe_key='bdv_unexpected_code:%s' % (code or 'sin-codigo'),
+                dedupe_minutes=30,
+                meta={
+                    'proveedor': 'bdv',
+                    'tx': self.reference,
+                    'codigo': code,
+                },
+            )
+            return False
+
+    # Mensajes de la API de Conciliación del BDV.
+    # Todos los rechazos de negocio llegan con code 1010; el detalle real viene
+    # en `data` ("Campo X invalido") o en `message` (ya conciliado, monto, etc.).
+    _BDV_CONCILIATION_FIELD_ERRORS = {
+        'Campo FechaPago invalido': 'La fecha del pago no es válida.',
+        'Campo CedulaPagador invalido': 'La cédula del pagador no es válida.',
+        'Campo TelefonoPagador invalido': 'El teléfono del pagador no es válido.',
+        'Campo TelefonoDestino invalido': 'El teléfono destino del comercio no es válido.',
+        'Campo Referencia invalido': 'El número de referencia no es válido (debe tener entre 4 y 12 dígitos).',
+        'Campo Importe invalido': 'El importe del pago no es válido.',
+        'Campo BancoOrigen invalido': 'El banco de origen no es válido.',
+    }
+
+    def _bdv_conciliation_error_message(self, respuesta):
+        """Traduce el código 1010 del BDV a un mensaje claro para el cliente."""
+        message = str(respuesta.get('message') or '').strip()
+        data_key = ' '.join(str(respuesta.get('data') or '').split())
+
+        if data_key in self._BDV_CONCILIATION_FIELD_ERRORS:
+            return self._BDV_CONCILIATION_FIELD_ERRORS[data_key]
+
+        lower = message.lower()
+        if 'ya fue conciliado' in lower:
+            return 'Este pago ya fue conciliado anteriormente.'
+        if 'no afiliado al producto' in lower:
+            return 'La API Key del comercio no está afiliada al servicio de conciliación del BDV.'
+        if 'importe no coincide' in lower:
+            return 'El monto reportado no coincide con el pago realizado.'
+        if lower.startswith('monto:') and 'transacc' in lower and 'realizada' in lower:
+            return 'El monto reportado no coincide con el pago realizado.'
+        if 'no existe' in lower:
+            return ('No se encontró un pago con esos datos. Verifica referencia, '
+                    'teléfono, cédula, monto y fecha.')
+
+        return message or 'No se pudo validar el pago con el BDV.'
+
+    def _bdv_conciliation_http_error(self, status_code, respuesta):
+        """Mensaje para los errores HTTP de la API de Conciliación."""
+        body = respuesta if isinstance(respuesta, dict) else {}
+        text = str(body.get('message') or body.get('error') or body.get('raw') or '')
+
+        if 'no Route matched' in text:
+            return 'La URL del servicio de conciliación del BDV no es correcta.'
+        if status_code == 400:
+            return ('El banco rechazó los datos del pago (formato inválido). '
+                    'Verifica teléfono, cédula, referencia y fecha.')
+        if status_code in (401, 403):
+            return 'La API Key del comercio no es válida o no tiene permisos para conciliar.'
+        if status_code == 404:
+            return 'El servicio de conciliación del BDV no está disponible (URL incorrecta).'
+        if status_code >= 500:
+            return 'El BDV no está disponible en este momento. Intenta más tarde.'
+        return f'Error del BDV al conciliar el pago (HTTP {status_code}).'
+
     @api.model_create_multi
     def create(self, vals_list):
         """
@@ -417,6 +603,19 @@ class PaymentTransactionBDV(models.Model):
         self.ensure_one()
         partner = self.bestpay_client_id or self.partner_id
         raw_url = (self.bdv_return_url_3ro or '').strip()
+
+        # Una URL relativa se resolvería contra el host de BestPay, no contra
+        # el del comercio. Se ignora y se usa el retorno por defecto del
+        # cliente API (Koole), que sí es absoluto.
+        if raw_url:
+            parts = urlsplit(raw_url)
+            if parts.scheme.lower() not in ('http', 'https') or not parts.netloc:
+                _logger.warning(
+                    "[BDV] URL de retorno relativa o inválida para TX %s "
+                    "(se ignora): %s", self.id, raw_url,
+                )
+                raw_url = ''
+
         if not raw_url and partner:
             raw_url = (partner.default_return_url_3ro or '').strip()
         if not raw_url:
@@ -482,6 +681,25 @@ class PaymentTransactionBDV(models.Model):
             
         if not api_key:
             _logger.error(f"BDV C2P: Falta API Key para entorno {env_type} en partner {self.partner_id.name}")
+            log_business_error(
+                self.env,
+                '_bdv_get_c2p_headers',
+                input_data={'partner': self.partner_id.name, 'ambiente': env_type},
+                output_data=(
+                    'Falta la API Key C2P para el entorno %s del comercio %s.'
+                    % (env_type.upper(), self.partner_id.name or '-')
+                ),
+                is_error=True,
+                error_type='BDVMissingC2PApiKey',
+                dedupe_key='bdv_c2p_missing_api_key:%s:%s' % (
+                    self.partner_id.id or 0, env_type),
+                dedupe_minutes=60,
+                meta={
+                    'proveedor': 'bdv',
+                    'comercio': self.partner_id.name,
+                    'ambiente': env_type,
+                },
+            )
             raise UserError(f"Error de configuración: Falta la API Key para el entorno {env_type.upper()} en los datos del comercio.")
             
         return {
@@ -505,6 +723,25 @@ class PaymentTransactionBDV(models.Model):
                     getattr(self.partner_id, 'bdv_telefono_destino', '')
                     
         if not phone:
+            log_business_error(
+                self.env,
+                '_bdv_get_c2p_commerce_phone',
+                input_data={'partner': self.partner_id.name, 'ambiente': env_type},
+                output_data=(
+                    'Falta el Teléfono Destino del comercio %s para el '
+                    'entorno %s.' % (self.partner_id.name or '-', env_type.upper())
+                ),
+                is_error=True,
+                error_type='BDVMissingC2PPhone',
+                dedupe_key='bdv_c2p_missing_phone:%s:%s' % (
+                    self.partner_id.id or 0, env_type),
+                dedupe_minutes=60,
+                meta={
+                    'proveedor': 'bdv',
+                    'comercio': self.partner_id.name,
+                    'ambiente': env_type,
+                },
+            )
             raise UserError(f"Error de configuración: Falta el Teléfono Destino del comercio para el entorno {env_type.upper()}.")
         return phone
 
@@ -548,9 +785,37 @@ class PaymentTransactionBDV(models.Model):
                 return {'success': True, 'message': data.get('message', 'OTP generado correctamente')}
             
             self.write({'bdv_c2p_status': 'error', 'state_message': data.get('message')})
+            log_business_error(
+                self.env,
+                'bdv_c2p_generate_otp',
+                input_data={'tx': self.reference, 'codigo': data.get('code')},
+                output_data='El BDV no generó el OTP: %s' % data.get('message'),
+                is_error=False,
+                meta={
+                    'proveedor': 'bdv',
+                    'tx': self.reference,
+                    'codigo': data.get('code'),
+                },
+            )
             raise UserError(f"Error generando OTP: {data.get('message')}")
         except Exception as e:
             self._bdv_c2p_log_stage("GENERATE OTP · ERROR", response_payload={'error': str(e)})
+            if not is_logged(e) and not isinstance(e, UserError):
+                log_business_error(
+                    self.env,
+                    'bdv_c2p_generate_otp',
+                    input_data={'tx': self.reference},
+                    output_data='Error generando OTP C2P: %s' % e,
+                    exc=e,
+                    is_error=True,
+                    dedupe_key='bdv_c2p_otp_exception',
+                    dedupe_minutes=15,
+                    meta={
+                        'proveedor': 'bdv',
+                        'tx': self.reference,
+                        'ambiente': env_type,
+                    },
+                )
             raise
 
     def bdv_c2p_process_payment(self):
@@ -615,9 +880,37 @@ class PaymentTransactionBDV(models.Model):
                 'bdv_c2p_status': 'error',
                 'state_message': data.get('message', 'Error desconocido en el proceso de cobro')
             })
+            log_business_error(
+                self.env,
+                'bdv_c2p_process_payment',
+                input_data={'tx': self.reference, 'codigo': data.get('code')},
+                output_data='El BDV rechazó el cobro C2P: %s' % data.get('message'),
+                is_error=False,
+                meta={
+                    'proveedor': 'bdv',
+                    'tx': self.reference,
+                    'codigo': data.get('code'),
+                },
+            )
             return {'success': False, 'code': data.get('code'), 'message': data.get('message')}
         except Exception as e:
             self._bdv_c2p_log_stage("PROCESS PAYMENT (OTP) · ERROR", response_payload={'error': str(e)})
+            if not is_logged(e) and not isinstance(e, UserError):
+                log_business_error(
+                    self.env,
+                    'bdv_c2p_process_payment',
+                    input_data={'tx': self.reference},
+                    output_data='Error procesando el cobro C2P: %s' % e,
+                    exc=e,
+                    is_error=True,
+                    dedupe_key='bdv_c2p_process_exception',
+                    dedupe_minutes=15,
+                    meta={
+                        'proveedor': 'bdv',
+                        'tx': self.reference,
+                        'ambiente': env_type,
+                    },
+                )
             raise
 
     def bdv_c2p_annul(self):
@@ -662,9 +955,37 @@ class PaymentTransactionBDV(models.Model):
             if data.get('code') == '1000':
                 self.write({'bdv_c2p_status': 'annulled', 'state': 'cancel'})
                 return True
+            log_business_error(
+                self.env,
+                'bdv_c2p_annul',
+                input_data={'tx': self.reference, 'codigo': data.get('code')},
+                output_data='El BDV no anuló el cobro C2P: %s' % data.get('message'),
+                is_error=False,
+                meta={
+                    'proveedor': 'bdv',
+                    'tx': self.reference,
+                    'codigo': data.get('code'),
+                },
+            )
             return False
         except Exception as e:
             self._bdv_c2p_log_stage("ANULACION · ERROR", response_payload={'error': str(e)})
+            if not is_logged(e) and not isinstance(e, UserError):
+                log_business_error(
+                    self.env,
+                    'bdv_c2p_annul',
+                    input_data={'tx': self.reference},
+                    output_data='Error anulando el cobro C2P: %s' % e,
+                    exc=e,
+                    is_error=True,
+                    dedupe_key='bdv_c2p_annul_exception',
+                    dedupe_minutes=15,
+                    meta={
+                        'proveedor': 'bdv',
+                        'tx': self.reference,
+                        'ambiente': env_type,
+                    },
+                )
             raise
         # =================================================================
     # 🔔 MÉTODOS DE WEBHOOK AL TERCERO (BestPay → Koole/ecommerce)
@@ -802,7 +1123,23 @@ class PaymentTransactionBDV(models.Model):
         )
 
         for tx in candidates:
-            tx._bestpay_send_webhook_3ro()
+            try:
+                tx._bestpay_send_webhook_3ro()
+            except Exception as e:
+                _logger.error(
+                    "[BESTPAY WEBHOOK CRON] Error inesperado en TX %s: %s",
+                    tx.reference, e,
+                )
+                log_business_error(
+                    self.env,
+                    '_bestpay_process_pending_webhooks',
+                    input_data={'tx': tx.reference},
+                    output_data='Error inesperado procesando el webhook de %s: %s'
+                                % (tx.reference, e),
+                    exc=e,
+                    is_error=False,
+                    meta={'tx': tx.reference, 'proveedor': 'bdv'},
+                )
 
     def _bestpay_send_webhook_3ro(self):
         """Envía el webhook al tercero (un intento). Actualiza el estado."""
@@ -818,6 +1155,17 @@ class PaymentTransactionBDV(models.Model):
                 'bestpay_webhook_last_error': 'URL de webhook no configurada en el partner.',
                 'bestpay_webhook_attempts': self.MAX_WEBHOOK_ATTEMPTS,  # No reintenta más
             })
+            log_business_error(
+                self.env,
+                '_bestpay_send_webhook_3ro',
+                input_data={'tx': self.reference},
+                output_data=(
+                    'La TX %s no tiene URL de webhook configurada en el cliente; '
+                    'no se puede notificar el pago al tercero.' % self.reference
+                ),
+                is_error=False,
+                meta={'tx': self.reference, 'proveedor': 'bdv'},
+            )
             return
 
         try:
@@ -887,6 +1235,24 @@ class PaymentTransactionBDV(models.Model):
                 "[BESTPAY WEBHOOK] ❌ TX %s agotó %d intentos. Último error: %s",
                 self.id, attempts, error_msg
             )
+            log_business_error(
+                self.env,
+                '_bestpay_schedule_retry',
+                input_data={'tx': self.reference, 'intentos': attempts},
+                output_data=(
+                    'La notificación al tercero de la TX %s agotó %s intentos. '
+                    'Último error: %s' % (self.reference, attempts, error_msg)
+                ),
+                is_error=True,
+                error_type='Webhook3roExhausted',
+                dedupe_key='bdv_webhook_final_failure',
+                dedupe_minutes=10,
+                meta={
+                    'tx': self.reference,
+                    'proveedor': 'bdv',
+                    'intentos': attempts,
+                },
+            )
             return
 
         # Calcular próximo reintento usando backoff
@@ -905,210 +1271,676 @@ class PaymentTransactionBDV(models.Model):
             self.id, minutes, attempts, self.MAX_WEBHOOK_ATTEMPTS, error_msg
         )
 
-    def _bdv_attempt_auto_match_notification(self, phone=None, amount=None):
+    # ==================================================================
+    # CASADO DE NOTIFICACIONES BANCARIAS
+    # ==================================================================
+    def _bdv_notification_payment_date(self, payload):
+        """Fecha del pago reportada por el banco (o la de hoy)."""
+        fecha_raw = str((payload or {}).get('fecha') or '').strip()
+        for date_format in ('%Y%m%d', '%Y-%m-%d'):
+            try:
+                return datetime.strptime(fecha_raw, date_format).date()
+            except (TypeError, ValueError):
+                continue
+        return fields.Date.today()
+
+    def _bdv_candidate_partner_domain(self, candidate_partners):
+        """Restringe la búsqueda a los partners candidatos del comercio.
+
+        Si no hay candidatos no se agrega filtro: el casado por referencia debe
+        poder encontrar la transacción aunque la configuración del comercio
+        esté incompleta.
         """
-        Busca en bestpay.bank.notification una notificación no casada
-        cuyo teléfono y monto coincidan exactamente con la transacción.
+        if not candidate_partners:
+            return []
+        return [
+            '|',
+            ('bestpay_client_id', 'in', candidate_partners.ids),
+            ('partner_id', 'in', candidate_partners.ids),
+        ]
+
+    def _bdv_open_candidate_transactions(self, amount, notification_dt, candidate_partners=None):
+        """Transacciones abiertas que pudieron originar el pago notificado.
+
+        Filtra por monto exacto y por una ventana de tiempo coherente:
+        la transacción no puede ser posterior al pago (salvo un pequeño
+        desfase de reloj) ni anterior a las 48h de vigencia del link.
+        """
+        amount = round(float(amount or 0.0), 2)
+        common_domain = [
+            ('provider_id.code', '=', 'bdv'),
+            # La conciliación es exclusiva de Pago Móvil. Sin este filtro, un
+            # aviso del banco podría casar con un intento C2P de la misma
+            # orden cuando el pagador probó varios métodos.
+            ('payment_method_id.code', '=', 'bdv_pagomovil'),
+            ('state', 'not in', ['done', 'cancel', 'error']),
+            ('create_date', '<=', notification_dt + timedelta(minutes=5)),
+            (
+                'create_date',
+                '>=',
+                notification_dt - timedelta(hours=self.BESTPAY_LINK_EXPIRATION_HOURS),
+            ),
+        ]
+        common_domain += self._bdv_candidate_partner_domain(candidate_partners)
+
+        candidates = self.sudo().search(
+            common_domain + [
+                ('amount_ves', '>=', round(amount - 0.01, 2)),
+                ('amount_ves', '<=', round(amount + 0.01, 2)),
+            ],
+            order='create_date asc, id asc',
+        )
+        if candidates:
+            return candidates
+
+        # Respaldo para transacciones antiguas en VES sin amount_ves.
+        return self.sudo().search(
+            common_domain + [
+                ('currency_id.name', '=', 'VES'),
+                ('amount', '>=', round(amount - 0.01, 2)),
+                ('amount', '<=', round(amount + 0.01, 2)),
+            ],
+            order='create_date asc, id asc',
+        )
+
+    def _bdv_tx_amount_matches(self, tx, amount):
+        """True si el monto notificado coincide con el monto VES de la TX."""
+        amount = round(float(amount or 0.0), 2)
+        expected = tx.amount_ves
+        if not expected and tx.currency_id.name == 'VES':
+            expected = tx.amount
+        return abs((expected or 0.0) - amount) <= 0.01
+
+    def _bdv_reference_needs_identity(self, stored_reference):
+        """True si la referencia es tan corta que necesita validar pagador.
+
+        Un sufijo de 4 a 7 dígitos puede coincidir con varios pagos. Para esos
+        casos no se enlaza solo por referencia: se exige que el teléfono/cédula
+        del pagador también coincida con la transacción.
+        """
+        digits = only_digits(stored_reference)
+        return 4 <= len(digits) < 8
+
+    def _bdv_tx_matches_payer(self, tx, phone_key, document_key):
+        """True si la transacción pertenece al pagador del aviso."""
+        tx_phone, tx_document = tx._bestpay_get_payer_identity()
+
+        stored_phones = {
+            key for key in (
+                normalize_phone(tx_phone),
+                normalize_phone(tx.bdv_telefono_pagador),
+            ) if key
+        }
+        stored_documents = set()
+        for document in (tx_document, normalize_document(tx.bdv_cedula_pagador)):
+            if document:
+                stored_documents.update(document_variants(document))
+
+        if phone_key and set(phone_variants(phone_key)) & stored_phones:
+            return True
+
+        if document_key and set(document_variants(document_key)) & stored_documents:
+            return True
+
+        return False
+
+    def _bdv_find_transaction_for_notification(self, payload, candidate_partners=None):
+        """Busca la transacción que corresponde a un aviso del BDV.
+
+        Orden de confianza:
+        1. Referencia bancaria (solo existe si pasó por checkout o ya se casó).
+        2. Teléfono/cédula del pagador + monto + ventana de tiempo.
+        3. Monto único entre las transacciones abiertas.
+
+        Devuelve un dict con ``tx`` (vacío si no hay match), ``method``,
+        ``candidates`` y ``ambiguous``/``details`` cuando hay que revisar.
+        """
+        payload = payload or {}
+        referencia = str(payload.get('referenciaBancoOrdenante') or '').strip()
+
+        try:
+            monto = parse_amount(payload.get('monto'))
+        except (TypeError, ValueError):
+            monto = 0.0
+
+        notification_dt = parse_bank_datetime(
+            payload.get('fecha'), payload.get('hora')
+        ) or fields.Datetime.now()
+
+        phone_key = normalize_phone(payload.get('numeroCliente'))
+        document_key = normalize_document(payload.get('idCliente'))
+
+        result = {
+            'tx': self.browse(),
+            'method': False,
+            'candidates': 0,
+            'ambiguous': False,
+        }
+
+        # 1. Referencia bancaria: exacta primero. Si el pagador escribió solo
+        # una parte (la conciliación acepta desde los 4 últimos dígitos), se
+        # compara el sufijo con monto y unicidad. Si no hay referencia en la
+        # transacción, este paso no encuentra nada y sigue el casado normal.
+        if referencia:
+            tx = self.sudo().search([
+                ('provider_id.code', '=', 'bdv'),
+                ('payment_method_id.code', '=', 'bdv_pagomovil'),
+                ('bdv_referencia', '=', referencia),
+            ], limit=1)
+            if tx and self._bdv_tx_amount_matches(tx, monto):
+                result.update({
+                    'tx': tx,
+                    'method': 'reference',
+                    'candidates': 1,
+                })
+                return result
+            if tx:
+                _logger.warning(
+                    "[BDV NOTIFICACIÓN] La referencia %s coincide con la TX %s "
+                    "pero el monto notificado %s no coincide con %s; se ignora "
+                    "la referencia y se sigue con pagador/monto.",
+                    referencia, tx.reference, monto, tx.amount_ves,
+                )
+
+            ref_candidates = self.sudo().search([
+                ('provider_id.code', '=', 'bdv'),
+                ('payment_method_id.code', '=', 'bdv_pagomovil'),
+                ('bdv_referencia', '!=', False),
+                ('create_date', '<=', notification_dt + timedelta(minutes=5)),
+                (
+                    'create_date',
+                    '>=',
+                    notification_dt - timedelta(
+                        hours=self.BESTPAY_LINK_EXPIRATION_HOURS),
+                ),
+            ], order='create_date desc')
+            ref_matches = ref_candidates.filtered(
+                lambda tx: reference_matches(referencia, tx.bdv_referencia)
+                and self._bdv_tx_amount_matches(tx, monto)
+                and (
+                    not self._bdv_reference_needs_identity(tx.bdv_referencia)
+                    or self._bdv_tx_matches_payer(tx, phone_key, document_key)
+                )
+            )
+            if len(ref_matches) == 1:
+                result.update({
+                    'tx': ref_matches,
+                    'method': 'reference',
+                    'candidates': len(ref_candidates),
+                })
+                return result
+            if len(ref_matches) > 1:
+                result.update({
+                    'ambiguous': True,
+                    'candidates': len(ref_matches),
+                    'details': ref_matches,
+                })
+                return result
+
+        # 2. Identidad del pagador + monto + tiempo.
+        candidates = self._bdv_open_candidate_transactions(
+            monto, notification_dt, candidate_partners)
+        result['candidates'] = len(candidates)
+        if not candidates:
+            return result
+
+        strong_matches = candidates.filtered(
+            lambda tx: self._bdv_tx_matches_payer(tx, phone_key, document_key))
+
+        if len(strong_matches) == 1:
+            result.update({
+                'tx': strong_matches,
+                'method': 'payer_identity',
+                'candidates': len(candidates),
+            })
+            return result
+
+        if len(strong_matches) > 1:
+            result.update({
+                'ambiguous': True,
+                'candidates': len(strong_matches),
+                'details': strong_matches,
+            })
+            return result
+
+        # 3. Sin coincidencia de identidad. El monto único solo se usa si el
+        # aviso trae identidad del pagador y la transacción no tiene identidad
+        # registrada (el tercero no la envió). Si la transacción ya tiene
+        # identidad y no coincidió, no se adivina por monto: se deja para
+        # revisión.
+        if not phone_key and not document_key:
+            return result
+
+        if len(candidates) == 1:
+            candidate = candidates
+            tx_phone, tx_document = candidate._bestpay_get_payer_identity()
+            has_identity = bool(
+                tx_phone
+                or tx_document
+                or candidate.bdv_telefono_pagador
+                or candidate.bdv_cedula_pagador
+            )
+            if has_identity:
+                result.update({
+                    'ambiguous': True,
+                    'candidates': 1,
+                    'details': candidate,
+                })
+                return result
+
+            result.update({
+                'tx': candidate,
+                'method': 'amount',
+                'candidates': 1,
+            })
+        else:
+            result.update({
+                'ambiguous': True,
+                'details': candidates,
+            })
+        return result
+
+    def _bdv_apply_notification_match(self, notification, tx, payload, method, candidate_count):
+        """Confirma la transacción (o enlaza el aviso tardío) y sella el aviso."""
+        payload = payload or {}
+
+        referencia = str(payload.get('referenciaBancoOrdenante') or '').strip()
+        payer_phone_raw = str(payload.get('numeroCliente') or '').strip()
+        payer_phone_key = normalize_phone(payer_phone_raw)
+        if payer_phone_key:
+            payer_phone_raw = '0' + payer_phone_key
+
+        payer_document_raw = str(payload.get('idCliente') or '').strip()
+        payer_document_key = normalize_document(payer_document_raw)
+
+        try:
+            monto = parse_amount(payload.get('monto'))
+        except (TypeError, ValueError):
+            monto = 0.0
+
+        partner = tx.bestpay_client_id or tx.partner_id
+        now = fields.Datetime.now()
+
+        # La transacción ya estaba pagada (por checkout u otro aviso): el aviso
+        # llega tarde. Solo se enlaza para auditoría; no se vuelve a confirmar
+        # ni se dispara otro webhook al tercero.
+        if tx.state == 'done':
+            notification.write({
+                'transaction_id': tx.id,
+                'partner_id': partner.id if partner else False,
+                'status': 'matched_late',
+                'match_method': method or 'reference',
+                'candidate_count': candidate_count or 1,
+                'matched_at': now,
+                'error_message': False,
+            })
+            _logger.info(
+                "[BDV NOTIFICACIÓN] TX %s ya completada. Notificación tardía enlazada (Ref: %s)",
+                tx.id, referencia,
+            )
+            return {'codigo': '01', 'matched': True, 'late': True}
+
+        vals_to_update = {
+            'state': 'done',
+            'bdv_conciliation_state': 'approved',
+            'bdv_conciliation_message': 'Aprobado vía webhook notificación BDV',
+            'bdv_referencia': referencia,
+            'bdv_importe': monto,
+            'bdv_telefono_pagador': payer_phone_raw,
+            'bdv_cedula_pagador': payer_document_raw,
+            'bdv_banco_origen': str(payload.get('bancoOrdenante') or ''),
+            'bdv_fecha_pago': self._bdv_notification_payment_date(payload),
+            'bdv_hora_pago': str(payload.get('hora') or ''),
+            'bdv_id_comercio': str(payload.get('idComercio') or ''),
+            'bdv_numero_comercio': str(payload.get('numeroComercio') or ''),
+            'bdv_raw_payload': json.dumps(payload, ensure_ascii=False),
+        }
+        if payer_phone_key and not tx.bestpay_payer_phone:
+            vals_to_update['bestpay_payer_phone'] = payer_phone_key
+        if payer_document_key and not tx.bestpay_payer_document:
+            vals_to_update['bestpay_payer_document'] = payer_document_key
+
+        tx.write(vals_to_update)
+        tx.write({'bank_notification_id': notification.id})
+
+        notification.write({
+            'transaction_id': tx.id,
+            'partner_id': partner.id if partner else False,
+            'status': 'matched',
+            'match_method': method or 'reference',
+            'candidate_count': candidate_count or 1,
+            'matched_at': now,
+            'error_message': False,
+        })
+
+        _logger.info(
+            "[BDV NOTIFICACIÓN] ✅ TX %s confirmada (Ref: %s, método: %s)",
+            tx.id, referencia, method or 'reference',
+        )
+
+        try:
+            tx._bestpay_trigger_webhook_3ro()
+        except Exception as e:
+            _logger.error(
+                "[BDV NOTIFICACIÓN] Error disparando webhook al tercero: %s", e)
+
+        return {'codigo': '00', 'matched': True}
+
+    def _bdv_link_pending_notifications_by_reference(self):
+        """Enlaza avisos pendientes con la referencia ya conocida de la TX.
+
+        Se llama después de una conciliación aprobada. No cambia el estado de
+        la transacción, no vuelve a confirmar y no dispara webhooks al tercero:
+        solo deja el aviso enlazado para auditoría (``matched_late``).
+
+        Acepta referencia exacta o parcial (últimos 4+ dígitos) cuando el monto
+        coincide y hay un único candidato.
+        """
+        self.ensure_one()
+        stored_reference = str(self.bdv_referencia or '').strip()
+        if not stored_reference:
+            return 0
+
+        Notification = self.env['bestpay.bank.notification'].sudo()
+        base_domain = [
+            ('provider_code', '=', 'bdv'),
+            ('transaction_id', '=', False),
+            ('status', 'in', ('received', 'ambiguous', 'orphan')),
+        ]
+
+        notifications = Notification.search(
+            base_domain + [('external_ref', '=', stored_reference)])
+        if notifications:
+            notifications = notifications.filtered(
+                lambda notification: self._bdv_tx_amount_matches(
+                    self, notification.amount or 0.0))
+        if not notifications:
+            recent = fields.Datetime.now() - timedelta(
+                hours=self.BESTPAY_LINK_EXPIRATION_HOURS)
+            candidates = Notification.search(
+                base_domain + [('received_at', '>=', recent)],
+                order='received_at DESC',
+                limit=50,
+            )
+            notifications = candidates.filtered(
+                lambda notification: reference_matches(
+                    notification.external_ref, stored_reference)
+                and self._bdv_tx_amount_matches(self, notification.amount or 0.0)
+                and (
+                    not self._bdv_reference_needs_identity(stored_reference)
+                    or self._bdv_tx_matches_payer(
+                        self,
+                        notification.payer_phone_key
+                        or normalize_phone(notification.payer_phone),
+                        notification.payer_document_key
+                        or normalize_document(notification.payer_document),
+                    )
+                )
+            )
+            if len(notifications) > 1:
+                _logger.warning(
+                    "[BDV CONCILIACIÓN] La referencia '%s' coincide con %s "
+                    "avisos; no se enlaza automáticamente.",
+                    stored_reference, len(notifications),
+                )
+                return 0
+
+        if not notifications:
+            return 0
+
+        partner = self.bestpay_client_id or self.partner_id
+        now = fields.Datetime.now()
+        for notification in notifications:
+            notification.write({
+                'transaction_id': self.id,
+                'partner_id': partner.id if partner else False,
+                'status': 'matched_late',
+                'match_method': 'reference',
+                'candidate_count': 1,
+                'matched_at': now,
+                'error_message': False,
+            })
+            _logger.info(
+                "[BDV CONCILIACIÓN] Aviso %s enlazado tardíamente a TX %s.",
+                notification.external_ref, self.reference,
+            )
+
+        if not self.bank_notification_id:
+            self.write({'bank_notification_id': notifications[:1].id})
+
+        return len(notifications)
+
+    def bdv_process_notification_webhook(self, payload, candidate_partners=None, notification=None):
+        """Procesa un aviso del BDV y lo casa con su transacción.
+
+        ``candidate_partners`` es el conjunto de clientes que comparten el
+        comercio (puede ser uno o varios). La decisión final NO se toma por el
+        teléfono del comercio: se toma por la transacción encontrada.
+        """
+        payload = payload or {}
+
+        if candidate_partners is None:
+            candidate_partners = self.env['res.partner']
+        elif isinstance(candidate_partners, (list, tuple)):
+            candidate_partners = self.env['res.partner'].browse(candidate_partners)
+
+        referencia = str(payload.get('referenciaBancoOrdenante') or '').strip()
+
+        if not notification:
+            notification = self.env['bestpay.bank.notification'].sudo().search([
+                ('external_ref', '=', referencia),
+                ('provider_code', '=', 'bdv'),
+            ], limit=1, order='received_at DESC')
+
+        if not notification:
+            notification, _created = (
+                self.env['bestpay.bank.notification'].sudo()
+                ._bestpay_get_or_create_from_bdv_payload(payload)
+            )
+
+        # Re-notificación de un aviso ya casado: no se reprocesa.
+        if notification.transaction_id and notification.status in ('matched', 'matched_late'):
+            return {
+                'codigo': '01',
+                'matched': True,
+                'already_matched': True,
+                'status': notification.status,
+            }
+
+        match = self._bdv_find_transaction_for_notification(
+            payload, candidate_partners)
+
+        if not match['tx']:
+            if match.get('ambiguous'):
+                details = match.get('details') or self.browse()
+                candidate_refs = ', '.join(details.mapped('reference')[:10])
+                notification.write({
+                    'status': 'ambiguous',
+                    'match_method': False,
+                    'candidate_count': match.get('candidates', 0),
+                    'matched_at': False,
+                    'error_message': (
+                        'Varias transacciones abiertas coinciden con el aviso. '
+                        'Candidatas: %s' % (candidate_refs or '-')
+                    ),
+                })
+                _logger.warning(
+                    "[BDV NOTIFICACIÓN] ⚠️ Aviso ambiguo. Referencia: %s, "
+                    "candidatas: %s", referencia, candidate_refs or '-',
+                )
+                log_business_error(
+                    self.env,
+                    'bdv_process_notification_webhook',
+                    input_data={
+                        'referencia': referencia,
+                        'monto': payload.get('monto'),
+                        'candidatas': candidate_refs,
+                    },
+                    output_data=(
+                        'Llegó un pago del BDV que coincide con varias '
+                        'transacciones abiertas (referencia %s, monto %s). '
+                        'Quedó como notificación ambigua para revisión.'
+                        % (referencia or '-', payload.get('monto') or '-')
+                    ),
+                    is_error=True,
+                    error_type='BDVAmbiguousNotification',
+                    dedupe_key='bdv_ambiguous_notification:%s' % (
+                        referencia or 'sin-referencia'),
+                    dedupe_minutes=1440,
+                    meta={
+                        'proveedor': 'bdv',
+                        'referencia': referencia,
+                        'monto': payload.get('monto'),
+                        'candidatas': candidate_refs,
+                    },
+                )
+                return {
+                    'codigo': '00',
+                    'matched': False,
+                    'status': 'ambiguous',
+                }
+
+            notification.write({
+                'status': 'orphan',
+                'match_method': False,
+                'candidate_count': match.get('candidates', 0),
+                'matched_at': False,
+                'error_message': (
+                    'No se encontró una transacción abierta que coincida con '
+                    'el aviso (monto, teléfono/cédula y fecha).'
+                ),
+            })
+            _logger.warning(
+                "[BDV NOTIFICACIÓN] ⚠️ No se encontró una transacción previa "
+                "para casar. Referencia: %s, Tel: %s, Monto: %s. Queda como "
+                "notificación huérfana.",
+                referencia, payload.get('numeroCliente'),
+                payload.get('monto'),
+            )
+            log_business_error(
+                self.env,
+                'bdv_process_notification_webhook',
+                input_data={
+                    'referencia': referencia,
+                    'monto': payload.get('monto'),
+                    'comercio': notification.merchant_phone or False,
+                },
+                output_data=(
+                    'Llegó una notificación de pago del BDV sin transacción '
+                    'que casar (referencia %s, monto %s). Quedó como '
+                    'notificación huérfana.' % (
+                        referencia or '-', payload.get('monto') or '-')
+                ),
+                is_error=True,
+                error_type='BDVOrphanNotification',
+                dedupe_key='bdv_orphan_notification:%s' % (
+                    referencia or 'sin-referencia'),
+                dedupe_minutes=1440,
+                meta={
+                    'proveedor': 'bdv',
+                    'referencia': referencia,
+                    'monto': payload.get('monto'),
+                    'comercio': notification.merchant_phone or False,
+                },
+            )
+            return {
+                'codigo': '00',
+                'matched': False,
+                'status': 'orphan',
+            }
+
+        return self._bdv_apply_notification_match(
+            notification,
+            match['tx'],
+            payload,
+            match['method'],
+            match['candidates'],
+        )
+
+    def _bdv_attempt_auto_match_notification(self, phone=None, amount=None):
+        """Casa un aviso pendiente con esta transacción desde el checkout.
+
+        El pagador está activo en el checkout de esta transacción, así que el
+        teléfono del pagador + monto es una señal fuerte incluso si el aviso
+        había quedado ambiguo.
         """
         self.ensure_one()
         if self.state == 'done':
             return True
 
         target_amount = round(float(amount or self.amount_ves or self.amount), 2)
-        target_phone = phone or self.bdv_telefono_pagador or ''
+        target_phone_key = normalize_phone(phone or self.bdv_telefono_pagador or '')
+        if not target_phone_key:
+            target_phone_key, _document = self._bestpay_get_payer_identity()
 
-        domain = [
+        # 1. Referencia: si el checkout ya la tiene, es la señal más fuerte.
+        if self.bdv_referencia:
+            recent = fields.Datetime.now() - timedelta(
+                hours=self.BESTPAY_LINK_EXPIRATION_HOURS)
+            reference_notifications = self.env['bestpay.bank.notification'].sudo().search([
+                ('provider_code', '=', 'bdv'),
+                ('status', 'in', ('received', 'ambiguous', 'orphan')),
+                ('transaction_id', '=', False),
+                ('received_at', '>=', recent),
+            ], order='received_at DESC', limit=50)
+            reference_matches_found = reference_notifications.filtered(
+                lambda notification: reference_matches(
+                    notification.external_ref, self.bdv_referencia)
+                and abs((notification.amount or 0.0) - target_amount) <= 0.01
+                and (
+                    not self._bdv_reference_needs_identity(self.bdv_referencia)
+                    or self._bdv_tx_matches_payer(
+                        self,
+                        notification.payer_phone_key
+                        or normalize_phone(notification.payer_phone),
+                        notification.payer_document_key
+                        or normalize_document(notification.payer_document),
+                    )
+                )
+            )
+            if len(reference_matches_found) == 1:
+                payload = {}
+                try:
+                    payload = json.loads(
+                        reference_matches_found.raw_payload or '{}')
+                except (TypeError, ValueError):
+                    payload = {}
+                result = self._bdv_apply_notification_match(
+                    reference_matches_found, self, payload,
+                    'checkout_polling', 1)
+                return bool(result.get('matched'))
+
+        # 2. Teléfono del pagador + monto.
+        if not target_phone_key:
+            return False
+
+        notifications = self.env['bestpay.bank.notification'].sudo().search([
             ('provider_code', '=', 'bdv'),
-            ('status', '=', 'received'),
-            ('partner_id', '=', self.partner_id.id),
-            ('amount', '=', target_amount),
-        ]
+            ('status', 'in', ('received', 'ambiguous')),
+            ('transaction_id', '=', False),
+            ('amount', '>=', round(target_amount - 0.01, 2)),
+            ('amount', '<=', round(target_amount + 0.01, 2)),
+        ], order='received_at DESC', limit=20)
 
-        if target_phone:
-            domain.append(('payer_phone', '=', target_phone))
-
-        notification = self.env['bestpay.bank.notification'].sudo().search(
-            domain,
-            order='received_at DESC',
-            limit=1
-        )
+        notification = None
+        for candidate in notifications:
+            candidate_phone = (
+                candidate.payer_phone_key
+                or normalize_phone(candidate.payer_phone)
+            )
+            if candidate_phone and candidate_phone == target_phone_key:
+                notification = candidate
+                break
 
         if not notification:
             return False
 
-        _logger.info(
-            "[BDV AUTO-MATCH] Notificación #%s casada con Transacción %s (Ref: %s, Monto: %s)",
-            notification.id, self.id, notification.external_ref, notification.amount
-        )
-
-        payload_data = {}
-        if notification.raw_payload:
-            try:
-                payload_data = json.loads(notification.raw_payload)
-            except Exception:
-                payload_data = {}
-
-        vals_to_update = {
-            'state': 'done',
-            'bdv_conciliation_state': 'approved',
-            'bdv_conciliation_message': 'Casado automático vía notificación bancaria BDV',
-            'bdv_referencia': notification.external_ref or self.bdv_referencia,
-            'bdv_importe': notification.amount,
-            'bank_notification_id': notification.id,
-            'bdv_raw_payload': notification.raw_payload,
-            'bdv_id_comercio': payload_data.get('idComercio', ''),
-            'bdv_numero_comercio': payload_data.get('numeroComercio', ''),
-            'bdv_hora_pago': payload_data.get('hora', ''),
-            'bdv_banco_origen': payload_data.get('bancoOrdenante', self.bdv_banco_origen or ''),
-        }
-        if target_phone:
-            vals_to_update['bdv_telefono_pagador'] = target_phone
-        if payload_data.get('idCliente'):
-            vals_to_update['bdv_cedula_pagador'] = payload_data.get('idCliente')
-
-        self.write(vals_to_update)
-
-        notification.write({
-            'transaction_id': self.id,
-            'status': 'matched',
-        })
-
+        payload = {}
         try:
-            self._bestpay_trigger_webhook_3ro()
-        except Exception as e:
-            _logger.error("[BDV AUTO-MATCH] Error disparando webhook al tercero: %s", e)
+            payload = json.loads(notification.raw_payload or '{}')
+        except (TypeError, ValueError):
+            payload = {}
 
-        return True
-
-    def bdv_process_notification_webhook(self, payload, partner):
-        """
-        Procesa la notificación del BDV buscando la transacción por referencia (única).
-        """
-        # 1. Extraer y normalizar datos
-        telefono_pagador = payload.get('numeroCliente', '').strip()
-        monto_str = payload.get('monto', '0.0')
-        referencia = payload.get('referenciaBancoOrdenante', '').strip()
-        cedula_pagador = payload.get('idCliente', '').strip()
-        banco_origen = payload.get('bancoOrdenante', '').strip()
-
-        try:
-            monto = float(monto_str)
-        except (ValueError, TypeError):
-            monto = 0.0
-
-        # Normalizar teléfono (asegurar que empiece con 0)
-        if telefono_pagador and not telefono_pagador.startswith('0'):
-            telefono_pagador = '0' + telefono_pagador
-
-        _logger.info(f"[BDV NOTIFICACIÓN] Procesando: Referencia={referencia}, Tel={telefono_pagador}, Monto={monto}")
-
-        # ==========================================================
-        # BÚSQUEDA: 1. Por Referencia | 2. Por Teléfono + Monto pendiente
-        # ==========================================================
-        tx = False
-        if referencia:
-            tx = self.search([
-                ('bdv_referencia', '=', referencia),
-            ], limit=1)
-            if tx:
-                _logger.info(f"[BDV NOTIFICACIÓN] TX {tx.id} encontrada por referencia: {referencia}")
-
-        if not tx and partner and telefono_pagador:
-            monto_float = float(monto or 0.0)
-            tx = self.search([
-                ('partner_id', '=', partner.id),
-                ('state', 'not in', ['done', 'cancel', 'error']),
-                ('amount_ves', '>=', monto_float - 0.5),
-                ('amount_ves', '<=', monto_float + 0.5),
-                '|',
-                ('bdv_telefono_pagador', '=', telefono_pagador),
-                ('payment_request_payload', 'ilike', telefono_pagador),
-            ], order='create_date desc', limit=1)
-            if tx:
-                _logger.info(f"[BDV NOTIFICACIÓN] TX {tx.id} enlazada por Teléfono ({telefono_pagador}) y Monto ({monto_float})")
-
-        # ==========================================================
-        # ESCENARIO A: Transacción encontrada
-        # ==========================================================
-# ==========================================================
-        # CASADO Y ACTUALIZACIÓN MUTUAMENTE EXCLUYENTE
-        # ==========================================================
-        if tx:
-            # Si ya está confirmada previamente
-            if tx.state == 'done':
-                _logger.info(f"[BDV NOTIFICACIÓN] TX {tx.id} ya completada. Enlazando notificación tardía.")
-                late_notification = self.env['bestpay.bank.notification'].sudo().search([
-                    ('partner_id', '=', partner.id),
-                    ('external_ref', '=', referencia),
-                    ('status', '=', 'received'),
-                    ('provider_code', '=', 'bdv'),
-                ], limit=1, order='received_at DESC')
-                if late_notification:
-                    late_notification.write({
-                        'transaction_id': tx.id,
-                        'status': 'matched_late',
-                    })
-                return {'codigo': '01'}
-
-            # Extraer fecha
-            fecha_raw = payload.get('fecha', '')
-            try:
-                fecha_pago = datetime.strptime(fecha_raw, '%Y%m%d').date() if fecha_raw else fields.Date.today()
-            except Exception:
-                fecha_pago = fields.Date.today()
-
-            # Escribir datos bancarios y confirmar la transacción existente
-            tx.write({
-                'state': 'done',
-                'bdv_conciliation_state': 'approved',
-                'bdv_conciliation_message': 'Aprobado vía webhook notificación BDV',
-                'bdv_referencia': referencia,
-                'bdv_importe': float(monto or 0.0),
-                'bdv_telefono_pagador': telefono_pagador,
-                'bdv_cedula_pagador': cedula_pagador,
-                'bdv_banco_origen': banco_origen,
-                'bdv_fecha_pago': fecha_pago,
-                'bdv_hora_pago': payload.get('hora', ''),
-                'bdv_id_comercio': payload.get('idComercio', ''),
-                'bdv_numero_comercio': payload.get('numeroComercio', ''),
-                'bdv_raw_payload': json.dumps(payload, ensure_ascii=False),
-            })
-
-            # Enlazar con registro de notificación bancaria
-            notification = self.env['bestpay.bank.notification'].sudo().search([
-                ('partner_id', '=', partner.id),
-                ('external_ref', '=', referencia),
-                ('status', '=', 'received'),
-                ('provider_code', '=', 'bdv'),
-            ], limit=1, order='received_at DESC')
-
-            if notification:
-                notification.write({
-                    'transaction_id': tx.id,
-                    'status': 'matched',
-                })
-                tx.write({'bank_notification_id': notification.id})
-
-            _logger.info(f"[BDV NOTIFICACIÓN] ✅ TX {tx.id} actualizada y confirmada (Referencia: {referencia})")
-
-            try:
-                tx._bestpay_trigger_webhook_3ro()
-            except Exception as e:
-                _logger.error(f"[BDV NOTIFICACIÓN] Error disparando webhook al tercero: {e}")
-
-            return {'codigo': '00'}
-
-        else:
-            # ==========================================================
-            # ESCENARIO B: NO EXISTE TRANSACCIÓN PREVIA
-            # ==========================================================
-            # CORRECCIÓN: No creamos una transacción nueva desde el webhook.
-            # Si no hay una TX previa generada por el e-commerce (Koole), 
-            # la notificación se queda en el menú "Notificaciones" con transaction_id = False.
-            # Esto evita transacciones "fantasma" en el módulo de contabilidad.
-            
-            _logger.warning(f"[BDV NOTIFICACIÓN] ⚠️ No se encontró una transacción previa para casar. Referencia: {referencia}, Tel: {telefono_pagador}, Monto: {monto}. Se guarda solo como Notificación sin enlazar.")
-            
-            # Devolvemos '00' para que el banco registre que recibimos el aviso,
-            # pero internamente sabemos que quedó como notificación huérfana.
-            return {'codigo': '00'}
+        result = self._bdv_apply_notification_match(
+            notification, self, payload, 'checkout_polling', 1)
+        return bool(result.get('matched'))

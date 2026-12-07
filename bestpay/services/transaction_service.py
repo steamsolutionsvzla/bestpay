@@ -198,6 +198,14 @@ class BestPayTransactionQueryService(object):
             'exchange_rate': tx.exchange_rate_bcv,
             'payment_link': payment_link,
             'flow_type': getattr(tx, 'bestpay_flow_type', False),
+            'bestpay_method_key': tx.bestpay_method_key or False,
+            'bestpay_session_id': (
+                tx.bestpay_session_id.id if tx.bestpay_session_id else False),
+            'session_state': (
+                tx.bestpay_session_id.state
+                if tx.bestpay_session_id else False),
+            'bestpay_selection_source': (
+                tx.bestpay_selection_source or 'direct'),
             'create_date': fields.Datetime.to_string(tx.create_date) if tx.create_date else False,
             'write_date': fields.Datetime.to_string(tx.write_date) if tx.write_date else False,
             # Motivos visibles para el cliente: por qué se venció el link o por qué
@@ -244,8 +252,14 @@ class BestPayTransactionQueryService(object):
         has_external_ref = isinstance(external_reference, str) and external_reference.strip()
         
         if has_external_ref:
-            # Búsqueda exacta, sin paginación restrictiva
-            txs = Tx.search(domain, limit=1, order='create_date desc, id desc')
+            # Búsqueda exacta, sin paginación restrictiva. Se prioriza la
+            # transacción pagada si la orden tuvo varios intentos.
+            txs = Tx.search(
+                domain + [('state', '=', 'done')],
+                limit=1, order='create_date desc, id desc')
+            if not txs:
+                txs = Tx.search(
+                    domain, limit=1, order='create_date desc, id desc')
             transactions = [self._serialize_transaction(tx) for tx in txs]
             return {
                 'status': 'success',
@@ -287,7 +301,14 @@ class BestPayTransactionQueryService(object):
             ('external_reference', '=', external_reference.strip()),
         ]
         Tx = self.env['payment.transaction'].sudo()
-        tx = Tx.search(domain, limit=1, order='create_date desc, id desc')
+        # Si la orden se pagó con uno de varios intentos, se devuelve la
+        # transacción ganadora, no el último método abandonado.
+        tx = Tx.search(
+            domain + [('state', '=', 'done')],
+            limit=1, order='create_date desc, id desc')
+        if not tx:
+            tx = Tx.search(
+                domain, limit=1, order='create_date desc, id desc')
         if not tx:
             raise ValueError("Transacción no encontrada.")
         
@@ -302,10 +323,42 @@ class BestPayTransactionQueryService(object):
             raise ValueError("external_reference es requerido.")
         if not reason or not isinstance(reason, str) or not reason.strip():
             raise ValueError("El motivo de cancelación es requerido.")
-        
+
+        reason_clean = reason.strip()
+        external_reference = external_reference.strip()
+
+        # Si la orden nació de un link con selector, se cancela la sesión y
+        # todos sus intentos abiertos. Esto evita links vivos huérfanos.
+        Session = self.env['bestpay.checkout.session'].sudo()
+        session = Session.search([
+            ('bestpay_client_id', '=', partner.id),
+            ('external_reference', '=', external_reference),
+            ('state', 'in', ('open', 'in_progress')),
+        ], order='create_date desc, id desc', limit=1)
+        if session:
+            processing_c2p = session.transaction_ids.filtered(
+                lambda tx: (
+                    getattr(tx.payment_method_id, 'code', '') == 'bdv_c2p'
+                    and getattr(tx, 'bdv_c2p_status', False) == 'processing'
+                ))
+            if processing_c2p:
+                raise ValueError(
+                    'Hay un cobro C2P en proceso. Espera el resultado antes '
+                    'de cancelar la orden.')
+            session._bestpay_mark_cancelled(reason_clean)
+            tx = session.selected_transaction_id or session.transaction_ids[:1]
+            return {
+                'status': 'success',
+                'message': 'Sesión de pago cancelada correctamente.',
+                'transaction_status': 'cancel',
+                'session_id': session.id,
+                'session_state': session.state,
+                'transaction': self._serialize_transaction(tx) if tx else False,
+            }
+
         domain = [
             ('bestpay_client_id', '=', partner.id),
-            ('external_reference', '=', external_reference.strip()),
+            ('external_reference', '=', external_reference),
         ]
         Tx = self.env['payment.transaction'].sudo()
         tx = Tx.search(domain, limit=1, order='create_date desc, id desc')
@@ -332,8 +385,7 @@ class BestPayTransactionQueryService(object):
         # Solo permitir cancelar draft o pending
         if tx.state not in ['draft', 'pending']:
             raise ValueError(f"No se puede cancelar una transacción en estado '{tx.state}'.")
-        
-        reason_clean = reason.strip()
+
         tx.write({
             'state': 'cancel',
             'bestpay_cancel_reason': reason_clean,

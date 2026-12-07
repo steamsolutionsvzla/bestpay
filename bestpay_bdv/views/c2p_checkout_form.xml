@@ -10,7 +10,7 @@
                 <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet"/>
                 <style>
                     body {
-                        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                        background: linear-gradient(135deg, #071E42 0%, #0B2A5B 100%);
                         min-height: 100vh;
                         font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
                     }
@@ -38,10 +38,10 @@
                         box-shadow: 0 20px 60px rgba(0,0,0,0.3);
                     }
                     .card-header-bdv {
-                        background: linear-gradient(135deg, #0033a0 0%, #002270 100%);
+                        background: linear-gradient(135deg, #0A6CFF 0%, #0857D6 100%);
                         color: white;
                         border-radius: 20px 20px 0 0 !important;
-                        border-bottom: 5px solid #ffd700;
+                        border-bottom: 5px solid #0B2A5B;
                     }
                     .amount-box {
                         background: #f8f9fa;
@@ -49,12 +49,12 @@
                         border: 2px solid #e9ecef;
                     }
                     .amount-value {
-                        color: #0033a0;
+                        color: #0A6CFF;
                         font-weight: 800;
                         font-size: 2rem;
                     }
                     .btn-bdv {
-                        background: linear-gradient(135deg, #0033a0 0%, #002270 100%);
+                        background: linear-gradient(135deg, #0A6CFF 0%, #0857D6 100%);
                         border: none;
                         color: white;
                         font-weight: 700;
@@ -64,7 +64,7 @@
                     }
                     .btn-bdv:hover {
                         transform: translateY(-2px);
-                        box-shadow: 0 10px 20px rgba(0,51,160,0.3);
+                        box-shadow: 0 10px 20px rgba(10,108,255,0.3);
                         color: white;
                     }
                     .btn-bdv:disabled {
@@ -84,8 +84,8 @@
                         padding: 12px;
                     }
                     .form-control:focus, .form-select:focus {
-                        border-color: #0033a0;
-                        box-shadow: 0 0 0 0.2rem rgba(0,51,160,0.15);
+                        border-color: #0A6CFF;
+                        box-shadow: 0 0 0 0.2rem rgba(10,108,255,0.15);
                     }
                     .hidden { display: none; }
                     .error-msg { color: #d32f2f; background: #ffebee; padding: 0.75rem; border-radius: 10px; margin-bottom: 1rem; font-size: 0.9rem; border: 1px solid #f5c6cb; }
@@ -93,6 +93,14 @@
                 </style>
             </head>
             <body>
+                <t t-if="transaction.bestpay_session_id">
+                    <a t-attf-href="/pago/bestpay/checkout/{{ transaction.bestpay_session_id.uuid_hash }}?change=1"
+                       target="_top"
+                       style="position: fixed; top: 16px; left: 16px; z-index: 2000; background: #fff; color: #0A6CFF; border: 1px solid #0B2A5B; border-radius: 999px; padding: 8px 14px; font-weight: 700; text-decoration: none; box-shadow: 0 8px 22px rgba(0,0,0,.18); font-size: 13px; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;">
+                        <i class="fa fa-arrow-left me-1"></i>
+                        Volver a métodos
+                    </a>
+                </t>
                 <div id="tx-data" t-att-data-hash="hash" style="display: none;"></div>
 
                 <div class="container py-5">
@@ -102,7 +110,7 @@
                             <!-- Indicador flotante a la izquierda -->
                             <div class="step-indicator-float">
                                 <div class="d-flex align-items-center" style="background: rgba(255,255,255,0.15); border-radius: 15px; padding: 20px; backdrop-filter: blur(10px);">
-                                    <div id="step-number-display" style="background: white; color: #0033a0; width: 50px; height: 50px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 1.3rem; margin-right: 15px; flex-shrink: 0;">1</div>
+                                    <div id="step-number-display" style="background: white; color: #0A6CFF; width: 50px; height: 50px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 1.3rem; margin-right: 15px; flex-shrink: 0;">1</div>
                                     <div>
                                         <div id="step-title-display" style="font-size: 1.3rem; font-weight: 700; color: white; margin-bottom: 5px;">Identifícate</div>
                                         <div id="step-subtitle-display" style="font-size: 0.9rem; color: rgba(255,255,255,0.9);">Siguiente paso: Verifica tu operación</div>
@@ -540,6 +548,28 @@
                         } else {
                             bpEnableDigitsOnly();
                         }
+                    })();
+                </script>
+                <script type="text/javascript">
+                    (function () {
+                        if (window.parent === window) { return; }
+                        function notifyHeight() {
+                            var height = Math.max(
+                                document.body ? document.body.scrollHeight : 0,
+                                document.documentElement ? document.documentElement.scrollHeight : 0
+                            );
+                            window.parent.postMessage(
+                                {type: 'bestpay-height', height: height},
+                                window.location.origin
+                            );
+                        }
+                        window.addEventListener('load', function () {
+                            setTimeout(notifyHeight, 150);
+                            setTimeout(notifyHeight, 800);
+                        });
+                        document.addEventListener('click', function () {
+                            setTimeout(notifyHeight, 300);
+                        });
                     })();
                 </script>
             </body>

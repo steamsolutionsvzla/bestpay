@@ -8,6 +8,9 @@ from odoo import http, fields
 from odoo.http import request, Response
 from odoo.exceptions import UserError
 
+from odoo.addons.bestpay.utils.api_logger import api_call_logger
+from odoo.addons.bestpay.utils.business_logger import is_logged, log_business_error
+
 _logger = logging.getLogger(__name__)
 
 
@@ -57,7 +60,7 @@ class BestpayBDVController(http.Controller):
         """
         retry_url = False
         if (
-            status == 'rejected'
+            status in ('rejected', 'invalid')
             and transaction.payment_method_id.code != 'bdv_c2p'
             and transaction.uuid_hash
         ):
@@ -95,17 +98,25 @@ class BestpayBDVController(http.Controller):
 
     # Códigos de la tabla de errores del BDV con un mensaje accionable.
     C2P_BANK_ERRORS = {
+        '1001': 'Los datos del pago no son válidos. Revisa la información e inténtalo de nuevo.',
         '1002': 'El banco del cliente no respondió a tiempo. Intenta nuevamente.',
+        '1006': 'El comercio no está habilitado para C2P en el BDV en este momento.',
+        '1013': 'El monto no es válido (el banco permite hasta 50.000,01).',
         '1014': 'El cliente no está afiliado a Pago Móvil en el banco seleccionado.',
         '1015': 'El número no está afiliado a la Clave Móvil del banco seleccionado.',
+        '1026': 'Referencia o monto duplicado. Verifica si el pago ya se realizó.',
         '1034': 'Saldo insuficiente en la cuenta del cliente.',
+        '1041': 'El servicio de C2P no está activo en este momento. Intenta más tarde.',
         '1050': 'El banco tardó demasiado en responder. Intenta nuevamente.',
         '1055': 'La clave C2P no es válida o expiró. Genera una nueva en tu banco e inténtalo otra vez.',
         '1056': 'El número de teléfono no corresponde con el titular de la cuenta.',
         '1061': 'El monto supera el límite diario permitido por el banco.',
         '1062': 'La cuenta del cliente presenta inconvenientes. Debe comunicarse con su banco.',
+        '1065': 'Se superó el límite de transacciones permitido para el comercio. Intenta más tarde.',
+        '1080': 'El documento de identidad del cliente no es válido.',
         '1091': 'El banco seleccionado no está disponible para C2P en este momento.',
         '1092': 'El banco seleccionado no se encuentra afiliado a C2P.',
+        '1094': 'Operación duplicada. Verifica si el pago ya se realizó.',
     }
 
     def _bestpay_c2p_client_key_message(self):
@@ -128,6 +139,7 @@ class BestpayBDVController(http.Controller):
     # 2. WEB: FORMULARIO DE PAGO (Para el usuario final)
     # =====================================================
     @http.route('/pago/bdv/checkout', type='http', auth='none', website=False)
+    @api_call_logger
     def bdv_checkout(self, hash=None, **kw):
         if not hash:
             return request.not_found()
@@ -167,6 +179,16 @@ class BestpayBDVController(http.Controller):
         # Antes de mostrar el monto al usuario, refrescamos con la tasa BCV del día
         transaction._bestpay_action_recalculate_jit_ves()
 
+        # Cuando el checkout se muestra dentro de la página de BestPay, se
+        # ocultan el header/fondo propios de BDV para que se sienta nativo.
+        embedded = str(kw.get('embedded') or '').strip().lower() in (
+            '1', 'true', 'yes', 'si', 'sí',
+        )
+        brand_color = (
+            transaction.partner_id.sudo().bestpay_checkout_primary_color
+            or '#0033a0'
+        )
+
         # --- NUEVA LÓGICA DE ENRUTAMIENTO ---
         method_code = transaction.payment_method_id.code
 
@@ -175,6 +197,8 @@ class BestpayBDVController(http.Controller):
             return request.render('bestpay_bdv.c2p_checkout_form', {
                 'transaction': transaction,
                 'hash': hash,
+                'embedded': embedded,
+                'brand_color': brand_color,
             })
         else:
             # --- 🎨 DATOS DEL COMERCIO PARA EL CHECKOUT ---
@@ -186,9 +210,15 @@ class BestpayBDVController(http.Controller):
                 else transaction.partner_id.sudo()
             )
 
-            # Si el merchant principal no tiene QR configurado, evaluar si está en el partner de la transacción
-            if not merchant.bestpay_pagomovil_qr and transaction.partner_id.sudo().bestpay_pagomovil_qr:
-                merchant = transaction.partner_id.sudo()
+            # Si el merchant principal no tiene datos de Pago Móvil, usar los
+            # del cliente API de la transacción (el comercio real).
+            tx_merchant = transaction.partner_id.sudo()
+            if not merchant.bestpay_pagomovil_qr and (
+                tx_merchant.bestpay_pagomovil_qr
+                or tx_merchant.bestpay_pagomovil_telefono
+                or tx_merchant.bestpay_pagomovil_rif
+            ):
+                merchant = tx_merchant
 
             _logger.warning(
                 f"🔍 DEBUG QR: TX={transaction.id} | Merchant ID={merchant.id} | "
@@ -235,12 +265,15 @@ class BestpayBDVController(http.Controller):
                 'transaction': transaction,
                 'hash': hash,
                 'comercio': comercio_data,
+                'embedded': embedded,
+                'brand_color': brand_color,
             })
 
     # =====================================================
     # 3. WEB: PROCESAR EL PAGO (Envío al BDV)
     # =====================================================
     @http.route('/pago/bdv/procesar', type='http', auth='none', methods=['POST'], csrf=False)
+    @api_call_logger
     def bdv_process_payment(self, **post):
         tx_hash = post.get('hash')
         if not tx_hash:
@@ -279,15 +312,43 @@ class BestpayBDVController(http.Controller):
             return self._bestpay_expired_link_response(transaction)
 
         # Mapear datos del formulario a los campos del modelo
-        cedula_raw = post.get('cedula', '')
+        cedula_raw = (post.get('cedula') or '').strip()
         tipo_cedula = post.get('tipo_cedula', 'V')
         cedula = f"{tipo_cedula}{cedula_raw}"
 
-        telefono_raw = post.get('telefono', '')
+        telefono_raw = (post.get('telefono') or '').strip()
         if telefono_raw and not telefono_raw.startswith('0'):
             telefono_pagador = f"0{telefono_raw}"
         else:
             telefono_pagador = telefono_raw
+
+        # Validaciones según la documentación de la API de Conciliación:
+        # teléfono de 10 dígitos (sin 0) o 11 con el 0, cédula 6-10 dígitos y
+        # referencia de 4 a 12 dígitos. Evita enviar al banco datos con formato
+        # inválido (HTTP 400 / 1010 "Campo ... invalido").
+        # Son errores de datos, no un pago rechazado por el banco: se muestra
+        # la pantalla "Revisa los datos", no "Pago Rechazado".
+        if not re.fullmatch(r'0\d{10}', telefono_pagador or ''):
+            return self._bestpay_render_result(
+                transaction,
+                'invalid',
+                'El teléfono del pagador debe tener 10 dígitos sin el 0 inicial (ej: 4121234567).',
+            )
+
+        if not re.fullmatch(r'\d{6,10}', cedula_raw):
+            return self._bestpay_render_result(
+                transaction,
+                'invalid',
+                'La cédula del pagador no es válida (debe tener entre 6 y 10 dígitos).',
+            )
+
+        referencia_raw = (post.get('referencia') or '').strip()
+        if not re.fullmatch(r'\d{4,12}', referencia_raw):
+            return self._bestpay_render_result(
+                transaction,
+                'invalid',
+                'El número de referencia debe tener entre 4 y 12 dígitos, como aparece en tu comprobante.',
+            )
 
         # =====================================================
         # LÓGICA DE MONTO: QA (Hardcodeado) vs PRODUCCIÓN (Real)
@@ -330,24 +391,38 @@ class BestpayBDVController(http.Controller):
             dias_diferencia = (hoy - fecha_pago).days
             
             if dias_diferencia < 0:
-                raise UserError("La fecha del pago no puede ser futura.")
+                return self._bestpay_render_result(
+                    transaction,
+                    'invalid',
+                    'La fecha del pago no puede ser futura.',
+                )
             
             # La regla estricta de 3 días SOLO aplica en PRODUCCIÓN.
             # En QA, el banco exige usar fechas específicas de prueba (ej: 02/12/2023).
             if env_type != 'qa' and dias_diferencia > 3:
-                raise UserError("El BDV solo permite conciliar pagos de los últimos 3 días. "
-                              f"Fecha del pago: {fecha_pago.strftime('%d/%m/%Y')}. "
-                              f"Hoy es: {hoy.strftime('%d/%m/%Y')}.")
+                return self._bestpay_render_result(
+                    transaction,
+                    'invalid',
+                    'El BDV solo permite conciliar pagos de los últimos 3 días. '
+                    f"Fecha del pago: {fecha_pago.strftime('%d/%m/%Y')}. "
+                    f"Hoy es: {hoy.strftime('%d/%m/%Y')}.",
+                )
             
             _logger.info(f"[BDV] Fecha del pago validada: {fecha_pago} ({dias_diferencia} días atrás) - Ambiente: {env_type.upper()}")
             
         except ValueError:
-            raise UserError("Formato de fecha inválido. Use el formato AAAA-MM-DD.")
-        except UserError:
-            raise
+            return self._bestpay_render_result(
+                transaction,
+                'invalid',
+                'Indica una fecha de pago válida.',
+            )
         except Exception as e:
             _logger.error(f"[BDV] Error procesando fecha: {str(e)}")
-            raise UserError("Error al procesar la fecha del pago.")
+            return self._bestpay_render_result(
+                transaction,
+                'invalid',
+                'No se pudo leer la fecha del pago. Verifícala e intenta de nuevo.',
+            )
         # =====================================================
 
         # Actualizar la transacción con los datos del pagador y el monto determinado
@@ -355,7 +430,7 @@ class BestpayBDVController(http.Controller):
             'bdv_cedula_pagador': cedula,
             'bdv_telefono_pagador': telefono_pagador,
             'bdv_banco_origen': post.get('banco', '0102'),
-            'bdv_referencia': post.get('referencia', ''),
+            'bdv_referencia': referencia_raw,
             'bdv_fecha_pago': fecha_pago,  # ← AHORA USA LA FECHA DEL FORMULARIO
             'bdv_importe': importe_float,
         })
@@ -377,23 +452,63 @@ class BestpayBDVController(http.Controller):
             is_approved = transaction.bdv_send_conciliation()
             
             if is_approved:
+                # La conciliación ya confirmó la transacción. Ahora se enlazan
+                # los avisos que hayan llegado antes y hayan quedado pendientes.
+                # Nunca debe afectar el resultado del cobro.
+                try:
+                    linked = transaction._bdv_link_pending_notifications_by_reference()
+                    if linked:
+                        _logger.info(
+                            "[BDV] %s aviso(s) pendiente(s) enlazado(s) a la TX %s "
+                            "después de la conciliación.",
+                            linked, transaction.reference,
+                        )
+                except Exception as e:
+                    _logger.error(
+                        "[BDV] No se pudieron enlazar avisos pendientes para la "
+                        "TX %s: %s", transaction.reference, e,
+                    )
                 return self._bestpay_render_result(
                     transaction,
                     'success',
                     '¡Pago aprobado exitosamente por el Banco de Venezuela!',
                 )
             else:
-                return self._bestpay_render_result(
-                    transaction,
-                    'rejected',
-                    f"Pago rechazado: {transaction.bdv_conciliation_message or 'Revise los datos e intente nuevamente.'}",
+                mensaje = (
+                    transaction.bdv_conciliation_message
+                    or 'No se pudo validar el pago. Revisa los datos e intenta nuevamente.'
                 )
+                # Si el problema son los datos (campo inválido, monto distinto o
+                # pago no encontrado), mostrar "Revisa los datos" en vez de la
+                # alarmante pantalla "Pago Rechazado".
+                if mensaje == 'La API Key del comercio no está afiliada al servicio de conciliación del BDV.':
+                    return self._bestpay_render_result(transaction, 'error', mensaje)
+
+                datos_invalidos = set(transaction._BDV_CONCILIATION_FIELD_ERRORS.values())
+                datos_invalidos.update({
+                    'El monto reportado no coincide con el pago realizado.',
+                    'No se encontró un pago con esos datos. Verifica referencia, '
+                    'teléfono, cédula, monto y fecha.',
+                })
+                status = 'invalid' if mensaje in datos_invalidos else 'rejected'
+                return self._bestpay_render_result(transaction, status, mensaje)
 
         except UserError as e:
             _logger.error(f"[BDV] Error de usuario: {str(e)}")
             return self._bestpay_render_result(transaction, 'error', str(e))
         except Exception as e:
             _logger.error(f"[BDV] Error inesperado: {str(e)}")
+            if not is_logged(e):
+                log_business_error(
+                    request.env,
+                    'bdv_process_payment',
+                    input_data={'tx': transaction.reference, 'hash': tx_hash},
+                    output_data='Error inesperado procesando el pago BDV: %s' % e,
+                    exc=e,
+                    is_error=True,
+                    http=True,
+                    meta={'proveedor': 'bdv', 'tx': transaction.reference},
+                )
             return self._bestpay_render_result(
                 transaction,
                 'error',
@@ -405,6 +520,7 @@ class BestpayBDVController(http.Controller):
     # 4. WEBHOOK: NOTIFICACIÓN DEL BANCO (Server-to-Server)
     # =====================================================
     @http.route('/api/bestpay/v1/webhook/bdv', type='http', auth='none', methods=['POST', 'OPTIONS'], csrf=False)
+    @api_call_logger
     def bdv_webhook_notify(self, **post):
         cors_headers = {
             'Access-Control-Allow-Origin': '*',
@@ -445,123 +561,110 @@ class BestpayBDVController(http.Controller):
                     status=200, content_type='application/json', headers=cors_headers
                 )
 
-            # 3. Identificar el comercio receptor
-            numero_comercio = payload.get('numeroComercio', '')
+            # 3. Identificar el comercio receptor y los clientes candidatos
+            numero_comercio = str(payload.get('numeroComercio') or '').strip()
             _logger.warning(f"[BDV NOTIFICACIÓN] numeroComercio recibido: '{numero_comercio}'")
 
-            # 4. Buscar el Partner
-            partner = request.env['res.partner'].sudo().search([
-                '|',
-                ('bdv_telefono_destino', '=', numero_comercio),
-                ('bdv_telefono_notificacion', '=', numero_comercio)
+            provider = request.env['payment.provider'].sudo().search([
+                ('code', '=', 'bdv'),
+                ('is_bestpay_provider', '=', True),
             ], limit=1)
-            
-            if partner:
-                _logger.warning(f"[BDV NOTIFICACIÓN] ✅ Partner encontrado: {partner.name} (ID: {partner.id})")
-                _logger.warning(f"[BDV NOTIFICACIÓN] bdv_api_key_notification: '{partner.bdv_api_key_notification}'")
-                _logger.warning(f"[BDV NOTIFICACIÓN] bdv_api_key_prod: '{partner.bdv_api_key_prod}'")
+            env_type = (provider.bdv_environment if provider else 'qa') or 'qa'
+            _logger.warning(f"[BDV NOTIFICACIÓN] Entorno detectado en Provider: {env_type}")
+
+            # El teléfono del comercio puede apuntar a uno o varios clientes
+            # (cuenta compartida). La API key también identifica la cuenta.
+            Partners = request.env['res.partner'].sudo()
+            partner_candidates = Partners._bdv_find_notification_partners(
+                numero_comercio, api_key_header, env_type)
+
+            if partner_candidates:
+                _logger.warning(
+                    "[BDV NOTIFICACIÓN] Candidatos por comercio/key: %s",
+                    ', '.join(partner_candidates.mapped('name')),
+                )
             else:
-                _logger.warning(f"[BDV NOTIFICACIÓN] ❌ NO se encontró ningún partner con el teléfono: '{numero_comercio}'")
+                _logger.warning(
+                    "[BDV NOTIFICACIÓN] ❌ NO se encontró ningún partner con el "
+                    "teléfono '%s' ni con la API key recibida.", numero_comercio)
+                # Comercio nuevo sin configurar o intento externo. Se registra
+                # para diagnóstico, sin alertar al grupo.
+                log_business_error(
+                    request.env,
+                    'bdv_webhook_notify',
+                    input_data={'numero_comercio': numero_comercio},
+                    output_data=(
+                        'No se encontró un comercio con el teléfono de '
+                        'notificación %s ni con la API key recibida.'
+                        % (numero_comercio or '-')
+                    ),
+                    is_error=False,
+                    http=True,
+                    meta={'proveedor': 'bdv'},
+                )
 
-            # 5. Validar API Key según el entorno del proveedor (QA vs Producción)
-            api_key_valida = False
-            if partner:
-                # Buscar el provider BDV para saber en qué entorno estamos
-                provider = request.env['payment.provider'].sudo().search([
-                    ('code', '=', 'bdv'),
-                    ('is_bestpay_provider', '=', True),
-                ], limit=1)
-                
-                env_type = provider.bdv_environment if provider else 'qa'
-                _logger.warning(f"[BDV NOTIFICACIÓN] Entorno detectado en Provider: {env_type}")
-
-                if env_type == 'prod':
-                    # En Producción, el BDV usa una sola API Key para todo
-                    api_key_configurada = partner.bdv_api_key_prod or ''
-                    _logger.warning(f"[BDV NOTIFICACIÓN] Usando API Key de Producción (bdv_api_key_prod)")
-                else:
-                    # En QA, usamos la key específica de notificación o el fallback
-                    api_key_configurada = partner.bdv_api_key_notification or '97F6F54EF1A84F3A24FE19A3B338C77A'
-                    _logger.warning(f"[BDV NOTIFICACIÓN] Usando API Key de QA (bdv_api_key_notification)")
-
-                if api_key_configurada:
-                    api_key_valida = (api_key_header == api_key_configurada)
-                    if api_key_valida:
-                        _logger.warning(f"[BDV NOTIFICACIÓN] ✅ API Key validada correctamente")
-                    else:
-                        _logger.warning(f"[BDV NOTIFICACIÓN] ⚠️ API Key NO coincide. Recibida: '{api_key_header}', Configurada: '{api_key_configurada}'")
-                else:
-                    _logger.warning(f"[BDV NOTIFICACIÓN] ❌ El partner no tiene API Key configurada para el entorno {env_type}")
-            else:
-                # Respaldo para QA si no se encontró partner
-                api_key_valida = (api_key_header == '97F6F54EF1A84F3A24FE19A3B338C77A')
-                if not api_key_valida:
-                    _logger.warning(f"[BDV NOTIFICACIÓN] ️ API Key NO coincide con el fallback de QA")
+            # 4. Validar API Key contra los candidatos (o el fallback de QA)
+            api_key_valida = Partners._bdv_notification_key_is_valid(
+                partner_candidates, api_key_header, env_type)
 
             if not api_key_valida:
-                _logger.warning(f"[BDV NOTIFICACIÓN]  Bloqueado por API Key inválida")
+                _logger.warning("[BDV NOTIFICACIÓN] Bloqueado por API Key inválida")
                 return Response(
                     json.dumps({"codigo": "99", "mensajeCliente": "Corrija el API KEY", "mensajeSistema": "Error en API KEY"}),
                     status=200, content_type='application/json', headers=cors_headers
                 )
 
-            _logger.warning(f"[BDV NOTIFICACIÓN] ✅ API Key validada correctamente. Pasando al modelo...")
+            _logger.warning("[BDV NOTIFICACIÓN] ✅ API Key validada correctamente. Pasando al modelo...")
 
-            # ==========================================
-            # 📝 GUARDAR O ACTUALIZAR NOTIFICACIÓN (IDEMPOTENCIA)
-            # ==========================================
-            existing_notification = False # Variable de control
-            try:
-                external_ref = payload.get('referenciaBancoOrdenante', '')
-                tel_crudo = str(payload.get('numeroCliente', '')).strip()
-                if tel_crudo and not tel_crudo.startswith('0'):
-                    tel_crudo = '0' + tel_crudo
+            # 5. Guardar/actualizar la notificación. Nace sin partner: el
+            # partner se asigna recién cuando se encuentra la transacción.
+            notification, _created = (
+                request.env['bestpay.bank.notification'].sudo()
+                ._bestpay_get_or_create_from_bdv_payload(payload)
+            )
 
-                # Buscar si YA existe una notificación con esta referencia
-                existing_notification = request.env['bestpay.bank.notification'].sudo().search([
-                    ('external_ref', '=', external_ref),
-                    ('provider_code', '=', 'bdv'),
-                ], limit=1)
-
-                if existing_notification:
-                    # Ya existe → NO actualizar received_at (debe mantener la fecha original)
-                    # Solo logueamos que llegó una re-notificación
-                    _logger.info(f"[BDV] Re-notificación detectada. Referencia: {external_ref}. No se crea duplicado. Fecha original mantenida: {existing_notification.received_at}")
-                else:
-                    # No existe → Crear nueva
-                    request.env['bestpay.bank.notification'].sudo().create({
-                        'provider_code': 'bdv',
-                        'partner_id': partner.id if partner else False,
-                        'payer_phone': tel_crudo,
-                        'external_ref': external_ref,
-                        'amount': float(payload.get('monto', 0) or 0),
-                        'status': 'received',
-                        'raw_payload': json.dumps(payload, ensure_ascii=False, indent=2),
-                    })
-                    _logger.info(f"[BDV] Nueva notificación creada. Referencia: {external_ref}")
-                    
-            except Exception as e:
-                _logger.warning(f"[BDV] No se pudo guardar/actualizar Notificación: {e}")
-            # ==========================================
-
-            # 6. Delegar la lógica de negocio al modelo
-            resultado = request.env['payment.transaction'].sudo().bdv_process_notification_webhook(payload, partner)
-
-            # 7. Responder al BDV (IDEMPOTENCIA)
-            if existing_notification or resultado.get('codigo') == '01':
-                # Si ya existía en BD o el modelo nos dijo que la TX ya estaba pagada
+            if notification.status in ('matched', 'matched_late'):
+                _logger.info(
+                    "[BDV] Re-notificación de un aviso ya casado. Referencia: %s",
+                    notification.external_ref,
+                )
                 return Response(
                     json.dumps({"codigo": "01", "mensajeCliente": "pago previamente recibido", "mensajeSistema": "renotificado"}),
                     status=200, content_type='application/json', headers=cors_headers
                 )
-            else:
-                # Primera vez y procesada correctamente
+
+            # 6. Delegar la lógica de negocio al modelo. Se pasa el conjunto de
+            # candidatos, no un único partner: el teléfono del comercio no
+            # alcanza cuando varios clientes comparten la cuenta.
+            resultado = request.env['payment.transaction'].sudo().bdv_process_notification_webhook(
+                payload, partner_candidates, notification=notification)
+
+            # 7. Responder al BDV (IDEMPOTENCIA)
+            if resultado.get('codigo') == '01':
                 return Response(
-                    json.dumps({"codigo": "00", "mensajeCliente": "Aprobado", "mensajeSistema": "Notificado"}),
+                    json.dumps({"codigo": "01", "mensajeCliente": "pago previamente recibido", "mensajeSistema": "renotificado"}),
                     status=200, content_type='application/json', headers=cors_headers
                 )
+
+            # Primera vez procesado (casado, ambiguo u huérfano). Se responde 00
+            # para que el banco no reintente; el estado interno queda en la
+            # notificación para revisión.
+            return Response(
+                json.dumps({"codigo": "00", "mensajeCliente": "Aprobado", "mensajeSistema": "Notificado"}),
+                status=200, content_type='application/json', headers=cors_headers
+            )
         except Exception as e:
             _logger.error(f"[BDV NOTIFICACIÓN] Error inesperado: {e}", exc_info=True)
+            if not is_logged(e):
+                log_business_error(
+                    request.env,
+                    'bdv_webhook_notify',
+                    output_data='Error inesperado procesando el webhook del BDV: %s' % e,
+                    exc=e,
+                    is_error=True,
+                    http=True,
+                    meta={'proveedor': 'bdv'},
+                )
             return Response(
                 json.dumps({"codigo": "00", "mensajeCliente": "Error interno", "mensajeSistema": "Notificación recibida con error"}),
                 status=200, content_type='application/json', headers=cors_headers
@@ -607,6 +710,7 @@ class BestpayBDVController(http.Controller):
     # 5. API C2P: GENERAR OTP (Paso 1 del flujo multi-paso)
     # =====================================================
     @http.route('/api/bestpay/v1/c2p/generate_otp', type='jsonrpc', auth='none', methods=['POST'], csrf=False)
+    @api_call_logger
     def c2p_generate_otp(self, uuid_hash=None, customer_document_id=None, customer_phone=None, customer_bank_code=None, **kw):
         """
         Recibe los datos iniciales del cliente y solicita el OTP al BDV.
@@ -692,12 +796,24 @@ class BestpayBDVController(http.Controller):
             return {'success': False, 'error': str(e)}
         except Exception as e:
             _logger.error(f"[BDV C2P OTP] Error inesperado: {str(e)}", exc_info=True)
+            if not is_logged(e):
+                log_business_error(
+                    request.env,
+                    'c2p_generate_otp',
+                    input_data={'tx': transaction.reference},
+                    output_data='Error inesperado generando el OTP C2P: %s' % e,
+                    exc=e,
+                    is_error=True,
+                    http=True,
+                    meta={'proveedor': 'bdv', 'tx': transaction.reference},
+                )
             return {'success': False, 'error': 'Error interno del servidor al generar OTP.'}
 
     # =====================================================
     # 6. API C2P: PROCESAR PAGO (Paso 2 del flujo multi-paso)
     # =====================================================
     @http.route('/api/bestpay/v1/c2p/process_payment', type='jsonrpc', auth='none', methods=['POST'], csrf=False)
+    @api_call_logger
     def c2p_process_payment(self, uuid_hash=None, otp=None, **kw):
         """
         Recibe el OTP del cliente y ejecuta el cobro real en el BDV.
@@ -796,12 +912,24 @@ class BestpayBDVController(http.Controller):
                 })
             except Exception:
                 pass
+            if not is_logged(e):
+                log_business_error(
+                    request.env,
+                    'c2p_process_payment',
+                    input_data={'tx': transaction.reference},
+                    output_data='Error inesperado procesando el cobro C2P: %s' % e,
+                    exc=e,
+                    is_error=True,
+                    http=True,
+                    meta={'proveedor': 'bdv', 'tx': transaction.reference},
+                )
             return {'success': False, 'error': 'Error interno del servidor al procesar el pago.'}
 
     # =====================================================
     # 6.1 API C2P: CONSULTA DE ESTADO (Reconciliación del checkout)
     # =====================================================
     @http.route('/api/bestpay/v1/c2p/status', type='jsonrpc', auth='none', methods=['POST'], csrf=False)
+    @api_call_logger
     def c2p_status(self, uuid_hash=None, **kw):
         """
         Consulta de solo lectura del estado del cobro C2P.
@@ -843,6 +971,7 @@ class BestpayBDVController(http.Controller):
     # 7. API CONSULTA DE MOVIMIENTOS BDV (Proxy para E-commerce)
     # =====================================================
     @http.route('/api/bestpay/v1/bdv/consulta/movimientos', type='jsonrpc', auth='none', methods=['POST'], csrf=False)
+    @api_call_logger
     def bdv_consultar_movimientos_api(self, **kwargs):
         """
         Endpoint REST para que el e-commerce consulte sus movimientos bancarios.
@@ -900,6 +1029,16 @@ class BestpayBDVController(http.Controller):
                 return {'status': 'error', 'message': resultado.get('message')}
         except Exception as e:
             _logger.error(f"[BDV MOVIMIENTOS API] Error: {str(e)}")
+            log_business_error(
+                request.env,
+                'bdv_consultar_movimientos_api',
+                input_data={'partner': partner.name},
+                output_data='Error consultando movimientos del BDV: %s' % e,
+                exc=e,
+                is_error=True,
+                http=True,
+                meta={'proveedor': 'bdv', 'cliente': partner.name},
+            )
             return {'status': 'error', 'message': f'Error interno: {str(e)}'}
 
     # =====================================================
@@ -909,6 +1048,7 @@ class BestpayBDVController(http.Controller):
     # 8. API POLLING: VERIFICAR CASADO AUTOMÁTICO (Checkout)
     # =====================================================
     @http.route('/api/bestpay/v1/bdv/checkout/check_status', type='jsonrpc', auth='none', methods=['POST'], csrf=False)
+    @api_call_logger
     def bdv_checkout_check_status(self, hash=None, payer_phone=None, **kw):
         """
         Consulta si existe una notificación bancaria que case con la transacción.

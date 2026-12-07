@@ -5,7 +5,10 @@ import json
 import base64
 from datetime import timedelta
 from odoo import models, fields, api, _
-    
+
+from ..utils.business_logger import log_business_error
+from ..utils.identity import extract_payer_identity
+
 _logger = logging.getLogger(__name__)
 
 class PaymentProvider(models.Model):
@@ -54,6 +57,13 @@ class ResPartner(models.Model):
         'provider_id',
         string="Bancos/Pasarelas Permitidas",
         domain="[('is_bestpay_provider', '=', True)]"
+    )
+    bestpay_selector_enabled = fields.Boolean(
+        string="Habilitar selector de métodos de pago",
+        default=False,
+        help="Permite generar links de pago con la página de selección de "
+             "métodos de BestPay. Si está desactivado, el cliente sigue "
+             "usando el flujo directo con provider + payment_method.",
     )
 
     # =========================================================================
@@ -175,6 +185,17 @@ class PaymentTransaction(models.Model):
                     "[BESTPAY] TX %s: no se pudo programar el aviso de link vencido: %s",
                     self.id, e
                 )
+                log_business_error(
+                    self.env,
+                    '_bestpay_mark_as_unpaid',
+                    input_data={'tx': self.reference},
+                    output_data=(
+                        'No se pudo programar el aviso de link vencido: %s' % e
+                    ),
+                    exc=e,
+                    is_error=False,
+                    meta={'tx': self.reference},
+                )
         return True
 
     def _bestpay_schedule_unpaid_notification(self):
@@ -225,6 +246,75 @@ class PaymentTransaction(models.Model):
         help="Motivo ingresado por el cliente al cancelar la transacción vía API."
     )
 
+    # =========================================================================
+    # LINK DE PAGO CON SELECCIÓN DE MÉTODO
+    # =========================================================================
+    bestpay_session_id = fields.Many2one(
+        'bestpay.checkout.session',
+        string="Sesión de Checkout BestPay",
+        index=True,
+        ondelete='set null',
+        copy=False,
+        readonly=True,
+        help="Orden de pago desde la que nació esta transacción cuando el "
+             "pagador eligió el método en el selector de BestPay.",
+    )
+    bestpay_method_key = fields.Char(
+        string="Clave del Método (proveedor:método)",
+        index=True,
+        copy=False,
+        readonly=True,
+        help="Identificador estable del método elegido, por ejemplo "
+             "bdv:bdv_c2p o mer:mer_boton.",
+    )
+    bestpay_session_link = fields.Char(
+        string="Link de la Orden",
+        compute='_compute_bestpay_session_link',
+        help="Link del selector de métodos desde el que nació esta "
+             "transacción. Solo aplica a pagos con selección de método.",
+    )
+    bestpay_selection_source = fields.Selection(
+        selection=[
+            ('direct', 'Directo (tercero)'),
+            ('hosted_selector', 'Selector BestPay'),
+        ],
+        string="Origen de la selección",
+        default='direct',
+        readonly=True,
+        copy=False,
+    )
+
+    def _compute_bestpay_session_link(self):
+        for transaction in self:
+            transaction.bestpay_session_link = (
+                transaction.bestpay_session_id.checkout_url
+                if transaction.bestpay_session_id else False
+            )
+
+    def _bestpay_get_checkout_url(self):
+        """URL pública donde el pagador continúa el pago.
+
+        Los módulos satélites pueden sobrescribir este método para devolver
+        la URL de su banco. El core solo conoce los campos de link públicos.
+        """
+        self.ensure_one()
+        return (
+            getattr(self, 'payment_link', False)
+            or getattr(self, 'payment_link_client_mer', False)
+            or False
+        )
+
+    def write(self, vals):
+        res = super(PaymentTransaction, self).write(vals)
+        # Cuando un banco confirma el pago, la sesión se cierra y los demás
+        # intentos de la misma orden dejan de estar disponibles. Esto cubre
+        # BDV (conciliación y C2P) y Mercantil sin tocar sus módulos.
+        if vals.get('state') == 'done':
+            for tx in self:
+                if tx.bestpay_session_id:
+                    tx.bestpay_session_id.sudo()._bestpay_mark_paid(tx)
+        return res
+
     bestpay_unpaid_reason = fields.Text(
         string="Motivo paso a No pagado",
         copy=False,
@@ -251,13 +341,55 @@ class PaymentTransaction(models.Model):
             if not vals.get('uuid_hash'):
                 vals['uuid_hash'] = secrets.token_urlsafe(32)
 
-            if 'payment_request_payload' in vals and isinstance(vals['payment_request_payload'], (dict, list)):
-                try:
-                    vals['payment_request_payload'] = json.dumps(vals['payment_request_payload'], ensure_ascii=False, indent=4)
-                except Exception as e:
-                    _logger.error("[BESTPAY] No se pudo serializar el payload del tercero: %s", e)
-                
+            if 'payment_request_payload' in vals:
+                payload = vals['payment_request_payload']
+                if isinstance(payload, str):
+                    try:
+                        payload = json.loads(payload)
+                    except (TypeError, ValueError):
+                        payload = {}
+
+                if isinstance(payload, dict):
+                    payer_phone, payer_document = extract_payer_identity(payload)
+                    if payer_phone and not vals.get('bestpay_payer_phone'):
+                        vals['bestpay_payer_phone'] = payer_phone
+                    if payer_document and not vals.get('bestpay_payer_document'):
+                        vals['bestpay_payer_document'] = payer_document
+
+                if isinstance(payload, (dict, list)):
+                    try:
+                        vals['payment_request_payload'] = json.dumps(
+                            payload, ensure_ascii=False, indent=4)
+                    except Exception as e:
+                        _logger.error(
+                            "[BESTPAY] No se pudo serializar el payload del tercero: %s", e)
+
         return super(PaymentTransaction, self).create(vals_list)
+
+    def _bestpay_get_payer_identity(self):
+        """Devuelve (teléfono, documento) normalizados del pagador.
+
+        Usa los campos indexados y, para transacciones antiguas que todavía no
+        los tienen, los extrae en caliente del payload original.
+        """
+        self.ensure_one()
+        phone = self.bestpay_payer_phone or ''
+        document = self.bestpay_payer_document or ''
+
+        if (not phone or not document) and self.payment_request_payload:
+            payload = {}
+            try:
+                payload = json.loads(self.payment_request_payload)
+            except (TypeError, ValueError):
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            extracted_phone, extracted_document = extract_payer_identity(payload)
+            phone = phone or extracted_phone
+            document = document or extracted_document
+
+        return phone, document
+
 
     def _get_bcv_rate_or_fetch(self):
         """
@@ -289,8 +421,25 @@ class PaymentTransaction(models.Model):
             rate_row = self.env['res.currency.rate'].search([
                 ('currency_id', '=', currency_ves.id)
             ], order='name desc', limit=1)
-            
-        return rate_row.rate if rate_row else 1.0
+
+        if not rate_row:
+            log_business_error(
+                self.env,
+                '_get_bcv_rate_or_fetch',
+                output_data=(
+                    'No hay ninguna tasa BCV disponible (ni la de hoy ni una '
+                    'histórica). Se usa 1.0 como respaldo y los montos pueden '
+                    'quedar incorrectos.'
+                ),
+                is_error=True,
+                error_type='BCVRateMissing',
+                dedupe_key='bestpay_bcv_no_rate',
+                dedupe_minutes=60,
+                meta={'servicio': 'BCV'},
+            )
+            return 1.0
+
+        return rate_row.rate
     
     def _bestpay_action_recalculate_jit_ves(self):
         """
@@ -324,6 +473,20 @@ class PaymentTransaction(models.Model):
         tasa_bcv_ves = latest_rate_ves.rate if latest_rate_ves else 0.0
 
         if tasa_bcv_ves <= 0:
+            log_business_error(
+                self.env,
+                '_bestpay_action_recalculate_jit_ves',
+                input_data={'tx': self.reference},
+                output_data=(
+                    'La tasa BCV disponible es 0; no se pudo recalcular el '
+                    'monto en VES de la transacción.'
+                ),
+                is_error=True,
+                error_type='BCVRateZero',
+                dedupe_key='bestpay_bcv_zero_rate',
+                dedupe_minutes=60,
+                meta={'servicio': 'BCV', 'tx': self.reference},
+            )
             return
 
         monto_original = self.amount
@@ -394,6 +557,24 @@ class PaymentTransaction(models.Model):
         string="Payload de Solicitud API",
         readonly=True,
         help="Cuerpo completo (JSON/Dict) enviado por el tercero para originar la transacción."
+    )
+
+    # Identidad normalizada del pagador que el tercero envía en el create.
+    # Se usa para casar los avisos bancarios que solo traen el teléfono/cédula
+    # del pagador (Pago Móvil) sin depender del teléfono del comercio.
+    bestpay_payer_phone = fields.Char(
+        string="Teléfono Pagador (Normalizado)",
+        index=True,
+        copy=False,
+        readonly=True,
+        help="Teléfono del pagador normalizado a 10 dígitos, extraído del payload del tercero.",
+    )
+    bestpay_payer_document = fields.Char(
+        string="Documento Pagador (Normalizado)",
+        index=True,
+        copy=False,
+        readonly=True,
+        help="Cédula/documento del pagador normalizado, extraído del payload del tercero.",
     )
 
     payment_request_response = fields.Text(
@@ -525,6 +706,7 @@ class PaymentTransaction(models.Model):
             ]
             txs = self.sudo().search(domain)
             count = 0
+            failed = 0
             for tx in txs:
                 try:
                     tx._bestpay_mark_as_unpaid(
@@ -533,9 +715,48 @@ class PaymentTransaction(models.Model):
                     )
                     count += 1
                 except Exception as e:
+                    failed += 1
                     _logger.error("[BESTPAY CRON][EXPIRE] Error expirando tx %s: %s", tx.id, e)
+                    log_business_error(
+                        self.env,
+                        '_cron_expire_pending_transactions',
+                        input_data={'tx': tx.reference},
+                        output_data='Error expirando la TX %s: %s' % (
+                            tx.reference, e),
+                        exc=e,
+                        is_error=False,
+                        meta={'tx': tx.reference},
+                    )
             _logger.info("[BESTPAY CRON][EXPIRE] %s transacciones pasadas a no_pagado (>%sh)", count, hours)
+
+            # Un solo aviso por barrido: los fallos individuales ya quedaron
+            # registrados arriba, sin despertar a nadie uno por uno.
+            if failed:
+                log_business_error(
+                    self.env,
+                    '_cron_expire_pending_transactions',
+                    input_data={'hours': hours},
+                    output_data=(
+                        'El cron de expiración falló en %s de %s transacciones '
+                        'revisadas.' % (failed, count + failed)
+                    ),
+                    is_error=True,
+                    error_type='CronExpireFailures',
+                    dedupe_key='bestpay_cron_expire_failures',
+                    dedupe_minutes=60,
+                    meta={'cron': 'expirar links', 'fallidas': failed},
+                )
             return count
         except Exception as e:
             _logger.error("[BESTPAY CRON][EXPIRE] Error general: %s", e)
+            log_business_error(
+                self.env,
+                '_cron_expire_pending_transactions',
+                output_data='Error general en el cron de expiración: %s' % e,
+                exc=e,
+                is_error=True,
+                dedupe_key='bestpay_cron_expire_general',
+                dedupe_minutes=30,
+                meta={'cron': 'expirar links'},
+            )
             return 0
