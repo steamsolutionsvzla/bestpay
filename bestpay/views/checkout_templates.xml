@@ -203,15 +203,6 @@
                                             </div>
                                         </div>
 
-                                        <t t-if="page_state == 'in_progress'">
-                                            <div class="alert alert-info py-2 small">
-                                                <i class="fa fa-info-circle me-1"/>
-                                                Tienes un pago en proceso. Puedes
-                                                continuar con el método elegido o
-                                                seleccionar otro.
-                                            </div>
-                                        </t>
-
                                         <t t-if="error">
                                             <div class="alert alert-danger py-2 small">
                                                 <i class="fa fa-exclamation-triangle me-1"/>

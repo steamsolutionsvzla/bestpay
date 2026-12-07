@@ -206,6 +206,14 @@ class PaymentTransactionBDV(models.Model):
     # Backoff exponencial en minutos: 2, 5, 30, 120, 360
     WEBHOOK_BACKOFF_MINUTES = [2, 5, 30, 120, 360]
 
+    @api.model
+    def _bestpay_format_ve(self, amount, decimals=2):
+        """Formatea un número al estilo venezolano: 1.234,56."""
+        if amount in (None, False, ''):
+            return ''
+        text = f"{float(amount):,.{decimals}f}"
+        return text.replace(',', 'X').replace('.', ',').replace('X', '.')
+
     def bdv_send_conciliation(self):
         """
         Envía los datos del pago móvil al BDV para conciliación.

@@ -92,7 +92,7 @@ class BestpayBDVController(http.Controller):
     # de otros bancos la clave C2P la genera el cliente en su propia banca, por lo
     # que no se solicita al BDV y se usa directamente en el cobro.
     C2P_CLIENT_KEY_MESSAGE = (
-        'Genera tu clave C2P de 8 dígitos en la aplicación o banca en línea de tu banco '
+        'Genera tu clave C2P en la aplicación o banca en línea de tu banco '
         'e ingrésala aquí para autorizar el cobro.'
     )
 
@@ -782,12 +782,15 @@ class BestpayBDVController(http.Controller):
                 }
 
             # 3. Cliente BDV: el banco envía la clave al teléfono.
-            result = transaction.bdv_c2p_generate_otp()
+            transaction.bdv_c2p_generate_otp()
 
             return {
                 'success': True,
                 'otp_sent': True,
-                'message': result.get('message', 'OTP enviado correctamente. Revise su teléfono.'),
+                'message': (
+                    'Se ha enviado un código OTP a su teléfono. '
+                    'Por favor, ingrésalo a continuación para autorizar el cobro.'
+                ),
                 'status': transaction.bdv_c2p_status,
                 'bank_code': bank_code,
             }
@@ -856,14 +859,8 @@ class BestpayBDVController(http.Controller):
                 'error': 'Primero debes solicitar el código OTP para esta transacción.'
             }
 
-        # Clave C2P interbancaria: el banco exige exactamente 8 dígitos.
-        # Se valida aquí para no gastar una llamada al banco con una clave inválida.
-        if (transaction.bdv_c2p_customer_bank_code or '0102') != '0102' and not re.fullmatch(r'\d{8}', otp_clean):
-            return {
-                'success': False,
-                'error': 'La clave C2P debe tener 8 dígitos.',
-            }
-
+        # La longitud real de la clave la valida el banco. Solo se filtra que no
+        # venga vacía y que esté en un rango razonable de caracteres.
         try:
             # 1. Guardamos el OTP en la transacción
             transaction.write({
