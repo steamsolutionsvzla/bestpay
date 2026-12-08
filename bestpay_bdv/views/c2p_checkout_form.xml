@@ -14,24 +14,6 @@
                         min-height: 100vh;
                         font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
                     }
-                    .step-indicator-float {
-                        position: fixed;
-                        left: 50px;
-                        top: 50%;
-                        transform: translateY(-50%);
-                        z-index: 1000;
-                        width: 280px;
-                    }
-                    @media (max-width: 1200px) {
-                        .step-indicator-float {
-                            position: relative;
-                            left: auto;
-                            top: auto;
-                            transform: none;
-                            width: 100%;
-                            margin-bottom: 20px;
-                        }
-                    }
                     .payment-card {
                         border: none;
                         border-radius: 20px;
@@ -107,18 +89,6 @@
                     <div class="row justify-content-center">
                         <div class="col-md-8 col-lg-6">
                             
-                            <!-- Indicador flotante a la izquierda -->
-                            <div class="step-indicator-float">
-                                <div class="d-flex align-items-center" style="background: rgba(255,255,255,0.15); border-radius: 15px; padding: 20px; backdrop-filter: blur(10px);">
-                                    <div id="step-number-display" style="background: white; color: #0A6CFF; width: 50px; height: 50px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 1.3rem; margin-right: 15px; flex-shrink: 0;">1</div>
-                                    <div>
-                                        <div id="step-title-display" style="font-size: 1.3rem; font-weight: 700; color: white; margin-bottom: 5px;">Identifícate</div>
-                                        <div id="step-subtitle-display" style="font-size: 0.9rem; color: rgba(255,255,255,0.9);">Siguiente paso: Verifica tu operación</div>
-                                        <div id="step-counter-display" style="font-size: 0.85rem; color: rgba(255,255,255,0.75); margin-top: 5px;">1 de 2</div>
-                                    </div>
-                                </div>
-                            </div>
-
                             <!-- Formulario centrado -->
                             <div class="card payment-card">
                                 <div class="card-header card-header-bdv text-center py-4">
@@ -250,30 +220,11 @@
                 <script type="text/javascript">
                     var uuidHash = document.getElementById('tx-data').getAttribute('data-hash');
                     var errorContainer = document.getElementById('error-container');
-                    var currentStep = 1;
 
                     function showError(msg) {
                         if (errorContainer) {
                             errorContainer.textContent = msg;
                             errorContainer.classList.remove('hidden');
-                        }
-                    }
-
-                    function updateStepIndicator(step) {
-                        var stepNumber = document.getElementById('step-number-display');
-                        var stepTitle = document.getElementById('step-title-display');
-                        var stepSubtitle = document.getElementById('step-subtitle-display');
-                        var stepCounter = document.getElementById('step-counter-display');
-                        if (step === 1) {
-                            if (stepNumber) stepNumber.textContent = '1';
-                            if (stepTitle) stepTitle.textContent = 'Identifícate';
-                            if (stepSubtitle) stepSubtitle.textContent = 'Siguiente paso: Verifica tu operación';
-                            if (stepCounter) stepCounter.textContent = '1 de 2';
-                        } else if (step === 2) {
-                            if (stepNumber) stepNumber.textContent = '2';
-                            if (stepTitle) stepTitle.textContent = 'Ingresa tu clave de pago';
-                            if (stepSubtitle) stepSubtitle.textContent = 'Ultimo paso: Confirma tu pago';
-                            if (stepCounter) stepCounter.textContent = '2 de 2';
                         }
                     }
 
@@ -399,8 +350,6 @@
                                         }
                                         if (step1Form) step1Form.classList.add('hidden');
                                         if (step2Form) step2Form.classList.remove('hidden');
-                                        currentStep = 2;
-                                        updateStepIndicator(currentStep);
                                         if (btn) {
                                             btn.disabled = false;
                                             btn.innerHTML = '&lt;i class="fa fa-arrow-right me-2"&gt;&lt;/i&gt; Continuar';
@@ -499,8 +448,6 @@
                                     btn.disabled = false;
                                     btn.innerHTML = '&lt;i class="fa fa-arrow-right me-2"&gt;&lt;/i&gt; Continuar';
                                 }
-                                currentStep = 1;
-                                updateStepIndicator(currentStep);
                             });
                         }
                     });
