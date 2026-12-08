@@ -55,6 +55,20 @@
                             box-shadow: 0 10px 20px rgba(10,108,255,0.3);
                             color: white;
                         }
+                        .btn.btn-copy-data {
+                            border: 2px solid #0A6CFF;
+                            background: white;
+                            color: #0A6CFF;
+                            font-weight: 700;
+                            border-radius: 10px;
+                            padding: 12px;
+                        }
+                        .btn.btn-copy-data:hover,
+                        .btn.btn-copy-data:focus {
+                            background: #0A6CFF;
+                            border-color: #0A6CFF;
+                            color: white;
+                        }
                         .form-label {
                             font-weight: 600;
                             color: #495057;
@@ -277,9 +291,8 @@
                                                             <!-- Botón Copiar Todos los Datos de Pago Móvil -->
                                                             <div class="d-grid gap-2 mt-4 mb-3">
                                                                 <button type="button"
-                                                                        class="btn btn-outline-primary btn-lg"
+                                                                        class="btn btn-lg btn-copy-data"
                                                                         onclick="bpCopiarDatosPagoMovil()"
-                                                                        style="border:2px solid #0A6CFF; color:#0A6CFF; font-weight:700; border-radius:10px; padding:12px;"
                                                                         title="Copiar teléfono, RIF y banco">
                                                                     <i class="fa fa-clipboard me-2"></i>Copiar Datos de Pago Móvil
                                                                 </button>
