@@ -174,6 +174,13 @@ class BestPayCheckoutSession(models.Model):
         string='Nota del Tercero',
         copy=False,
     )
+    customer_phone = fields.Char(
+        string='Teléfono del Pagador',
+        copy=False,
+        readonly=True,
+        help='Teléfono enviado por el tercero. Se usa para conciliar '
+             'Pago Móvil.',
+    )
     metadata = fields.Text(
         string='Metadatos',
         readonly=True,
