@@ -55,6 +55,20 @@
                             box-shadow: 0 10px 20px rgba(10,108,255,0.3);
                             color: white;
                         }
+                        .btn.btn-copy-data {
+                            border: 2px solid #0A6CFF;
+                            background: white;
+                            color: #0A6CFF;
+                            font-weight: 700;
+                            border-radius: 10px;
+                            padding: 12px;
+                        }
+                        .btn.btn-copy-data:hover,
+                        .btn.btn-copy-data:focus {
+                            background: #0A6CFF;
+                            border-color: #0A6CFF;
+                            color: white;
+                        }
                         .form-label {
                             font-weight: 600;
                             color: #495057;
@@ -115,7 +129,7 @@
                                                     </t>
                                                     <t t-else="">
                                                         <!-- Fallback de seguridad -->
-                                                        <t t-esc="'%.2f' % transaction.amount"/>
+                                                        <t t-esc="transaction._bestpay_format_ve(transaction.amount)"/>
                                                         <t t-esc="transaction.currency_id.name"/>
                                                     </t>
                                                 </h2>
@@ -128,9 +142,9 @@
                                         <t t-if="transaction.exchange_rate_bcv">
                                             <p class="text-muted small mb-0 mt-1">
                                                 <i class="fa fa-info-circle me-1"></i>
-                                                Tasa BCV: <t t-esc="transaction.exchange_rate_bcv"/> Bs/$
+                                                Tasa BCV: <t t-esc="transaction._bestpay_format_ve(transaction.exchange_rate_bcv)"/> Bs/$
                                                 <span class="mx-2">/</span>
-                                                Precio: $<t t-esc="'%.2f' % (transaction.amount_ves / transaction.exchange_rate_bcv if transaction.exchange_rate_bcv else transaction.amount)"/>
+                                                Precio: $<t t-esc="transaction._bestpay_format_ve(transaction.amount_ves / transaction.exchange_rate_bcv if transaction.exchange_rate_bcv else transaction.amount)"/>
                                             </p>
                                         </t>
                                     </div>
@@ -192,9 +206,9 @@
                                                                 <t t-if="transaction.exchange_rate_bcv">
                                                                     <p class="text-muted small mt-2 mb-0">
                                                                         <i class="fa fa-info-circle me-1"></i>
-                                                                        Tasa BCV: <t t-esc="transaction.exchange_rate_bcv"/> Bs/$
+                                                                        Tasa BCV: <t t-esc="transaction._bestpay_format_ve(transaction.exchange_rate_bcv)"/> Bs/$
                                                                         <span class="mx-2">/</span>
-                                                                        Precio: $<t t-esc="'%.2f' % (transaction.amount_ves / transaction.exchange_rate_bcv if transaction.exchange_rate_bcv else transaction.amount)"/>
+                                                                        Precio: $<t t-esc="transaction._bestpay_format_ve(transaction.amount_ves / transaction.exchange_rate_bcv if transaction.exchange_rate_bcv else transaction.amount)"/>
                                                                     </p>
                                                                 </t>
                                                             </div>
@@ -277,9 +291,8 @@
                                                             <!-- Botón Copiar Todos los Datos de Pago Móvil -->
                                                             <div class="d-grid gap-2 mt-4 mb-3">
                                                                 <button type="button"
-                                                                        class="btn btn-outline-primary btn-lg"
+                                                                        class="btn btn-lg btn-copy-data"
                                                                         onclick="bpCopiarDatosPagoMovil()"
-                                                                        style="border:2px solid #0A6CFF; color:#0A6CFF; font-weight:700; border-radius:10px; padding:12px;"
                                                                         title="Copiar teléfono, RIF y banco">
                                                                     <i class="fa fa-clipboard me-2"></i>Copiar Datos de Pago Móvil
                                                                 </button>
@@ -399,7 +412,6 @@
                                                         <input type="text"
                                                            class="form-control bp-digits"
                                                            name="cedula"
-                                                           placeholder="12345678"
                                                            maxlength="10"
                                                            pattern="[0-9]{6,10}"
                                                            inputmode="numeric"
@@ -415,13 +427,11 @@
                                                         <input type="text"
                                                            class="form-control bp-digits"
                                                            name="telefono"
-                                                           placeholder="4121234567"
                                                            maxlength="11"
                                                            pattern="0?[0-9]{10}"
                                                            inputmode="numeric"
                                                            required="1"/>
                                                 </div>
-                                                <small class="text-muted">Sin el 0 inicial. Ej: 4121234567</small>
                                             </div>
 
                                             <!-- Referencia de la Operación -->
@@ -430,12 +440,11 @@
                                                 <input type="text"
                                                        class="form-control bp-digits"
                                                        name="referencia"
-                                                       placeholder="Referencia (4 a 12 dígitos)"
                                                        maxlength="12"
                                                        pattern="[0-9]{4,12}"
                                                        inputmode="numeric"
                                                        required="1"/>
-                                                <small class="text-muted">Entre 4 y 12 dígitos, como aparece en tu comprobante</small>
+                                                <small class="text-muted">Últimos 4 dígitos o la referencia completa</small>
                                             </div>
 
                                             <!-- Fecha del Pago -->
@@ -910,7 +919,7 @@ function bpConsultarEstadoNotificacion() {
                                                 <div class="row mb-1"><div class="col-5"><strong>Cédula:</strong></div><div class="col-7 text-end"><t t-esc="transaction.bdv_c2p_customer_document_id"/></div></div>
                                                 <div class="row mb-1"><div class="col-5"><strong>Teléfono:</strong></div><div class="col-7 text-end"><t t-esc="transaction.bdv_c2p_customer_phone"/></div></div>
                                                 <div class="row mb-1"><div class="col-5"><strong>Banco:</strong></div><div class="col-7 text-end"><t t-esc="c2p_banks.get(transaction.bdv_c2p_customer_bank_code) or transaction.bdv_c2p_customer_bank_code"/></div></div>
-                                                <div class="row mb-1"><div class="col-5"><strong>Monto:</strong></div><div class="col-7 text-end"><t t-if="transaction.amount_ves"><t t-esc="'{:,.2f}'.format(transaction.amount_ves).replace(',', 'X').replace('.', ',').replace('X', '.')"/> Bs</t><t t-else=""><t t-esc="'%.2f' % transaction.amount"/> <t t-esc="transaction.currency_id.name"/></t></div></div>
+                                                <div class="row mb-1"><div class="col-5"><strong>Monto:</strong></div><div class="col-7 text-end"><t t-if="transaction.amount_ves"><t t-esc="'{:,.2f}'.format(transaction.amount_ves).replace(',', 'X').replace('.', ',').replace('X', '.')"/> Bs</t><t t-else=""><t t-esc="transaction._bestpay_format_ve(transaction.amount)"/> <t t-esc="transaction.currency_id.name"/></t></div></div>
                                                 <div class="row"><div class="col-5"><strong>Fecha:</strong></div><div class="col-7 text-end"><t t-esc="transaction.create_date.strftime('%d/%m/%Y %H:%M')"/></div></div>
                                             </div>
                                         </t>

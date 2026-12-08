@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from odoo import fields, _
 from odoo.exceptions import UserError
 
+from ..utils.identity import extract_payer_identity
+
 _logger = logging.getLogger(__name__)
 
 
@@ -150,6 +152,8 @@ class BestPayCheckoutService(object):
                 'El selector de métodos de pago no está habilitado para '
                 'este cliente.'))
 
+        payer_phone, _payer_document = extract_payer_identity(data)
+
         amount = data.get('amount')
         currency_code = data.get('currency')
         external_reference = (data.get('external_reference') or '').strip()
@@ -232,6 +236,13 @@ class BestPayCheckoutService(object):
                 keys)
             if same_amount and same_currency and same_keys:
                 existing._bestpay_recalculate_amounts()
+                # Si la sesión se creó antes de esta mejora, se completa la
+                # identidad del pagador sin pisar un valor ya existente.
+                identity_updates = {}
+                if payer_phone and not existing.customer_phone:
+                    identity_updates['customer_phone'] = payer_phone
+                if identity_updates:
+                    existing.write(identity_updates)
                 return existing
 
             # No reemplazar un link mientras el banco está cobrando por C2P:
@@ -266,6 +277,7 @@ class BestPayCheckoutService(object):
             'return_url_3ro': (
                 (data.get('return_url_3ro') or '').strip() or False),
             'client_note': data.get('note') or data.get('client_note') or False,
+            'customer_phone': payer_phone or False,
             'allowed_method_keys': json.dumps(keys, ensure_ascii=False),
             'expires_at': fields.Datetime.now() + timedelta(
                 hours=Session.BESTPAY_SESSION_EXPIRATION_HOURS),
@@ -274,6 +286,7 @@ class BestPayCheckoutService(object):
                 if key not in (
                     'amount', 'currency', 'external_reference',
                     'note', 'client_note', 'return_url_3ro',
+                    'customer_phone',
                 )
             }, ensure_ascii=False, default=str),
             'company_id': self.env.company.id,
@@ -452,6 +465,10 @@ class BestPayCheckoutService(object):
     def _create_transaction(self, session, provider, method):
         stamp = datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')
         reference = f"BPAY-{session.external_reference}-{stamp}"
+        payload = session._bestpay_get_order_payload()
+        # Solo Pago Móvil usa el teléfono del pagador para conciliar.
+        if method.code == 'bdv_pagomovil' and session.customer_phone:
+            payload['customer_phone'] = session.customer_phone
         return self.env['payment.transaction'].sudo().create({
             'reference': reference,
             'amount': session.transaction_amount or session.amount,
@@ -465,7 +482,7 @@ class BestPayCheckoutService(object):
             'bestpay_client_id': session.bestpay_client_id.id,
             'external_reference': session.external_reference,
             'client_note': session.client_note,
-            'payment_request_payload': session._bestpay_get_order_payload(),
+            'payment_request_payload': payload,
             'amount_ves': session.amount_ves,
             'exchange_rate_bcv': session.exchange_rate_bcv,
             'is_recalculable_ves': session.is_recalculable_ves,

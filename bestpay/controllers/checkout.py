@@ -37,11 +37,19 @@ class BestPayCheckoutController(http.Controller):
         return parts.scheme.lower() in ('http', 'https') and bool(parts.netloc)
 
     @staticmethod
+    def _bestpay_format_ve_number(value, decimals=2):
+        """Formatea un número al estilo venezolano: 1.234,56."""
+        if value in (None, False, ''):
+            return ''
+        text = f"{float(value):,.{decimals}f}"
+        return text.replace(',', 'X').replace('.', ',').replace('X', '.')
+
+    @staticmethod
     def _bestpay_format_money(amount, currency):
         if not amount or not currency:
             return ''
         symbol = currency.symbol or currency.name
-        return f"{symbol} {amount:,.2f}"
+        return f"{symbol} {BestPayCheckoutController._bestpay_format_ve_number(amount)}"
 
     def _bestpay_checkout_values(self, session, page_state,
                                  methods=None, error=None, iframe_url=None,
@@ -112,7 +120,7 @@ class BestPayCheckoutController(http.Controller):
                 and session.currency_id.name != 'VES' else False
             ),
             'rate_display': (
-                f"{session.exchange_rate_bcv:,.2f}"
+                self._bestpay_format_ve_number(session.exchange_rate_bcv)
                 if session.exchange_rate_bcv else False
             ),
             'reference': session.external_reference,
