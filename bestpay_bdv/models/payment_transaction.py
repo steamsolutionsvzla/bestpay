@@ -1825,32 +1825,6 @@ class PaymentTransactionBDV(models.Model):
                 referencia, payload.get('numeroCliente'),
                 payload.get('monto'),
             )
-            log_business_error(
-                self.env,
-                'bdv_process_notification_webhook',
-                input_data={
-                    'referencia': referencia,
-                    'monto': payload.get('monto'),
-                    'comercio': notification.merchant_phone or False,
-                },
-                output_data=(
-                    'Llegó una notificación de pago del BDV sin transacción '
-                    'que casar (referencia %s, monto %s). Quedó como '
-                    'notificación huérfana.' % (
-                        referencia or '-', payload.get('monto') or '-')
-                ),
-                is_error=True,
-                error_type='BDVOrphanNotification',
-                dedupe_key='bdv_orphan_notification:%s' % (
-                    referencia or 'sin-referencia'),
-                dedupe_minutes=1440,
-                meta={
-                    'proveedor': 'bdv',
-                    'referencia': referencia,
-                    'monto': payload.get('monto'),
-                    'comercio': notification.merchant_phone or False,
-                },
-            )
             return {
                 'codigo': '00',
                 'matched': False,
