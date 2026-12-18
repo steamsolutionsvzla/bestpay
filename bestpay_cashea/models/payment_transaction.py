@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from odoo import _, fields, models
 from odoo.exceptions import UserError
+from odoo.addons.bestpay.utils.business_logger import log_business_error
 from odoo.addons.bestpay.utils.identity import parse_amount
 
 from ..services.cashea_client import (
@@ -171,10 +172,205 @@ class PaymentTransaction(models.Model):
         provider = self._cashea_get_provider()
         partner = self._cashea_get_partner()
         if not provider._cashea_is_available_for_partner(partner):
-            raise CasheaConfigError(_(
+            error = CasheaConfigError(_(
                 'Cashea no está configurado correctamente para este comercio.'))
+            self._cashea_report_config_error(
+                operation='get_client', error=error)
+            raise error
         return provider._cashea_get_client(
             partner, trace_callback=self._cashea_log_api_call)
+
+    def _cashea_report_error(self, function_name, error_type, output_data,
+                             is_error=True, exc=None, dedupe_key=None,
+                             dedupe_minutes=0, operation=None, endpoint=None,
+                             http_status=None, http=False, extra_meta=None):
+        """Envía un error/evento del flujo Cashea al Event Log/Telegram."""
+        self.ensure_one()
+        partner = self._cashea_get_partner()
+        client_name = partner.name if partner else False
+        meta = {
+            'proveedor': 'cashea',
+            'cliente': client_name,
+            'tx': self.reference or '',
+            'operacion': operation or '',
+        }
+        if endpoint:
+            meta['endpoint'] = endpoint
+        if http_status:
+            meta['http_status'] = http_status
+        if self.cashea_order_id:
+            meta['orden_cashea'] = self.cashea_order_id
+        if extra_meta:
+            meta.update(extra_meta)
+        input_data = {
+            'proveedor': 'cashea',
+            'cliente': client_name,
+            'tx': self.reference or '',
+            'operacion': operation or '',
+        }
+        return log_business_error(
+            self.env,
+            function_name,
+            input_data=input_data,
+            output_data=output_data,
+            exc=exc,
+            is_error=is_error,
+            controller='model',
+            error_type=error_type,
+            http=http,
+            meta=meta,
+            dedupe_key=dedupe_key,
+            dedupe_minutes=dedupe_minutes,
+        )
+
+    def _cashea_report_config_error(self, operation='', error=None, http=False):
+        self.ensure_one()
+        partner = self._cashea_get_partner()
+        return self._cashea_report_error(
+            function_name='cashea_config_error',
+            error_type='CasheaConfigError',
+            output_data=str(error) or (
+                'Cashea no está configurado correctamente para este comercio.'),
+            is_error=True,
+            exc=error,
+            dedupe_key='cashea_config:%s' % (partner.id if partner else 0),
+            dedupe_minutes=60,
+            operation=operation,
+            http=http,
+        )
+
+    def _cashea_report_api_failure(self, entry):
+        """Clasifica una llamada HTTP fallida a Cashea y la reporta."""
+        self.ensure_one()
+        operation = entry.get('operation') or ''
+        endpoint = entry.get('endpoint') or ''
+        http_status = int(entry.get('http_status') or 0)
+        message = str(entry.get('error') or '').strip()
+        lower_message = message.lower()
+        partner = self._cashea_get_partner()
+        partner_id = partner.id if partner else 0
+        function_map = {
+            'simulate_payment_plan': 'cashea_simulate_payment_plan',
+            'create_order': 'cashea_create_order',
+            'get_order': 'cashea_get_order',
+            'post_create_get_order': 'cashea_post_create_get_order',
+            'post_confirm_get_order': 'cashea_post_confirm_get_order',
+            'confirm_down_payment': 'cashea_confirm_down_payment',
+            'cancel_order': 'cashea_cancel_order',
+            'update_order': 'cashea_update_order',
+            'update_user_terms': 'cashea_update_user_terms',
+        }
+        function_name = function_map.get(
+            operation, 'cashea_%s' % (operation or 'api_call'))
+
+        if http_status == 0:
+            is_timeout = 'timeout' in lower_message
+            if operation == 'create_order':
+                error_type = (
+                    'CasheaAmbiguousCreateTimeout' if is_timeout
+                    else 'CasheaAmbiguousCreateError')
+                dedupe_key = 'cashea_ambiguous_network:create_order'
+            elif operation == 'confirm_down_payment':
+                error_type = (
+                    'CasheaAmbiguousDownPaymentTimeout' if is_timeout
+                    else 'CasheaAmbiguousDownPaymentError')
+                dedupe_key = 'cashea_ambiguous_network:confirm_down_payment'
+            else:
+                error_type = (
+                    'CasheaTimeout' if is_timeout else 'CasheaConnectionError')
+                dedupe_key = 'cashea_network:%s' % (operation or 'api')
+            self._cashea_report_error(
+                function_name, error_type,
+                message or (
+                    'Timeout de conexión con Cashea.' if is_timeout
+                    else 'Error de conexión con Cashea.'),
+                is_error=True,
+                dedupe_key=dedupe_key,
+                dedupe_minutes=5 if operation in (
+                    'create_order', 'confirm_down_payment') else 10,
+                operation=operation, endpoint=endpoint, http=True,
+            )
+            return
+
+        if http_status in (401, 403):
+            self._cashea_report_error(
+                function_name, 'CasheaAuthError',
+                message or 'Cashea rechazó la autenticación (HTTP %s).'
+                % http_status,
+                is_error=True,
+                dedupe_key='cashea_auth:%s:%s' % (partner_id, http_status),
+                dedupe_minutes=60,
+                operation=operation, endpoint=endpoint,
+                http_status=http_status, http=True,
+            )
+            return
+
+        if http_status >= 500:
+            self._cashea_report_error(
+                function_name, 'CasheaHttp5xx',
+                message or 'Cashea respondió HTTP %s.' % http_status,
+                is_error=True,
+                dedupe_key='cashea_http_5xx:%s:%s' % (
+                    operation or 'api', http_status),
+                dedupe_minutes=15,
+                operation=operation, endpoint=endpoint,
+                http_status=http_status, http=True,
+            )
+            return
+
+        business_messages = (
+            'user not found',
+            'invalid user status',
+            'user has insufficient funds',
+            'insufficient funds',
+        )
+        is_business = (
+            http_status == 402
+            or any(fragment in lower_message for fragment in business_messages)
+        )
+        expected_cancel = (
+            operation == 'cancel_order'
+            and 'invalid instalment status' in lower_message
+            and bool(self.cashea_confirmed_at)
+        )
+        if is_business or expected_cancel:
+            self._cashea_report_error(
+                function_name, 'CasheaBusinessRejection',
+                message or 'Rechazo de negocio de Cashea (HTTP %s).'
+                % http_status,
+                is_error=False,
+                operation=operation, endpoint=endpoint,
+                http_status=http_status, http=True,
+            )
+            return
+
+        if operation == 'confirm_down_payment' and http_status == 422:
+            error_type = 'CasheaDownPaymentRejected'
+            dedupe_key = 'cashea_downpayment_rejected:422'
+            dedupe_minutes = 15
+        elif http_status == 404:
+            error_type = 'CasheaOrderNotFound'
+            dedupe_key = 'cashea_not_found:%s' % (operation or 'api')
+            dedupe_minutes = 30
+        elif http_status == 400:
+            error_type = 'CasheaBadRequest'
+            dedupe_key = 'cashea_bad_request:%s' % (operation or 'api')
+            dedupe_minutes = 30
+        else:
+            error_type = 'CasheaHttpError'
+            dedupe_key = 'cashea_http_error:%s:%s' % (
+                operation or 'api', http_status)
+            dedupe_minutes = 30
+        self._cashea_report_error(
+            function_name, error_type,
+            message or 'Cashea rechazó la solicitud (HTTP %s).'
+            % http_status,
+            is_error=True,
+            dedupe_key=dedupe_key,
+            dedupe_minutes=dedupe_minutes,
+            operation=operation, endpoint=endpoint,
+            http_status=http_status, http=True,
+        )
 
     def _cashea_log_api_call(self, entry):
         """Guarda una línea de traza por cada llamada HTTP a Cashea."""
@@ -199,6 +395,8 @@ class PaymentTransaction(models.Model):
             'error': entry.get('error') or False,
         }
         self.env['bestpay.cashea.log'].sudo().create(values)
+        if not values['success']:
+            self._cashea_report_api_failure(entry)
 
     def _cashea_validate_ready(self):
         self.ensure_one()
@@ -218,9 +416,12 @@ class PaymentTransaction(models.Model):
         partner = self._cashea_get_partner()
         provider = self._cashea_get_provider()
         if not provider._cashea_is_available_for_partner(partner):
-            raise UserError(_(
+            error = UserError(_(
                 'Cashea no está disponible para este comercio. Revisa sus '
                 'credenciales y permisos de proveedor.'))
+            self._cashea_report_config_error(
+                operation='validate_ready', error=error)
+            raise error
 
     @staticmethod
     def _cashea_json(value):
@@ -269,6 +470,8 @@ class PaymentTransaction(models.Model):
         partner = self._cashea_get_partner()
         provider = self._cashea_get_provider()
         if not provider._cashea_is_available_for_partner(partner):
+            self._cashea_report_config_error(
+                operation='process_transaction')
             return {'error': _(
                 'Cashea no está configurado correctamente para este comercio.')}
         if self.bestpay_session_id and \
@@ -363,11 +566,24 @@ class PaymentTransaction(models.Model):
         if isinstance(response, dict):
             order_id = response.get('idNumber')
         if order_id in (None, ''):
-            raise CasheaApiError(
+            error = CasheaApiError(
                 _('Cashea no devolvió el idNumber de la orden.'),
                 response_data=response,
                 endpoint='/web-checkout',
             )
+            self._cashea_report_error(
+                'cashea_create_order',
+                'CasheaMissingOrderId',
+                str(error),
+                is_error=True,
+                exc=error,
+                dedupe_key='cashea_protocol:create_order',
+                dedupe_minutes=30,
+                operation='create_order',
+                endpoint='/web-checkout',
+                http=True,
+            )
+            raise error
         order_id = str(order_id)
         vals = {
             'cashea_order_id': order_id,
@@ -392,7 +608,8 @@ class PaymentTransaction(models.Model):
         # Refrescar con GET /orders/{idNumber} para obtener el monto exacto
         # del inicial y el detalle real de la orden.
         try:
-            fresh = client.get_order(order_id)
+            fresh = client.get_order(
+                order_id, operation='post_create_get_order')
             self._cashea_sync_order_values(fresh, clear_error=True)
             return fresh
         except CasheaApiError as error:
@@ -430,12 +647,38 @@ class PaymentTransaction(models.Model):
         raw_down_payment = (
             extract_down_payment(order_data) or self.cashea_down_payment or '')
         if not raw_down_payment:
-            raise UserError(_(
+            error = UserError(_(
                 'Cashea no devolvió el monto del pago inicial de la orden.'))
+            self._cashea_report_error(
+                'cashea_confirm_down_payment',
+                'CasheaInvalidDownPayment',
+                str(error),
+                is_error=True,
+                exc=error,
+                dedupe_key='cashea_protocol:confirm_down_payment',
+                dedupe_minutes=30,
+                operation='confirm_down_payment',
+                endpoint='/orders/%s' % self.cashea_order_id,
+                http=True,
+            )
+            raise error
         amount = parse_amount(raw_down_payment)
         if amount <= 0:
-            raise UserError(_(
+            error = UserError(_(
                 'El monto del pago inicial devuelto por Cashea no es válido.'))
+            self._cashea_report_error(
+                'cashea_confirm_down_payment',
+                'CasheaInvalidDownPayment',
+                str(error),
+                is_error=True,
+                exc=error,
+                dedupe_key='cashea_protocol:confirm_down_payment',
+                dedupe_minutes=30,
+                operation='confirm_down_payment',
+                endpoint='/orders/%s' % self.cashea_order_id,
+                http=True,
+            )
+            raise error
         response = client.confirm_down_payment(
             self.cashea_order_id, amount)
         self.write({
@@ -446,7 +689,8 @@ class PaymentTransaction(models.Model):
             'cashea_last_error': False,
         })
         try:
-            fresh = client.get_order(self.cashea_order_id)
+            fresh = client.get_order(
+                self.cashea_order_id, operation='post_confirm_get_order')
             self._cashea_sync_order_values(fresh, clear_error=True)
         except CasheaApiError as error:
             _logger.warning(
@@ -476,6 +720,18 @@ class PaymentTransaction(models.Model):
                 "[CASHEA] No se pudo cancelar la orden %s: %s",
                 self.cashea_order_id, error)
             self.write({'cashea_last_error': str(error)})
+            if not isinstance(error, (CasheaApiError, CasheaConfigError)):
+                self._cashea_report_error(
+                    'cashea_cancel_order',
+                    'CasheaCancelFailed',
+                    str(error),
+                    is_error=True,
+                    exc=error,
+                    dedupe_key='cashea_cancel_failed:%s' % (
+                        type(error).__name__),
+                    dedupe_minutes=30,
+                    operation='cancel_order',
+                )
 
     def write(self, vals):
         res = super().write(vals)
@@ -495,6 +751,19 @@ class PaymentTransaction(models.Model):
                 tx._cashea_get_fresh_order()
             except (CasheaApiError, CasheaConfigError, UserError) as error:
                 tx.write({'cashea_last_error': str(error)})
+                raise UserError(str(error))
+            except Exception as error:
+                tx.write({'cashea_last_error': str(error)})
+                tx._cashea_report_error(
+                    'cashea_refresh_order',
+                    'CasheaUnexpectedException',
+                    str(error),
+                    is_error=True,
+                    exc=error,
+                    dedupe_key='cashea_unexpected:cashea_refresh_order',
+                    dedupe_minutes=5,
+                    operation='refresh_order',
+                )
                 raise UserError(str(error))
         return True
 
@@ -552,8 +821,22 @@ class PaymentTransaction(models.Model):
                 'cashea_webhook_state': 'failed',
                 'cashea_webhook_last_error': str(error),
             })
+            self._cashea_report_error(
+                'cashea_notify_merchant',
+                'CasheaWebhookFailed',
+                str(error),
+                is_error=False,
+                exc=error,
+                operation='notify_merchant',
+            )
             return False
         success = bool(result.get('success'))
+        error_text = False
+        if not success:
+            error_text = (
+                f"HTTP {result.get('status_code')}: "
+                f"{result.get('response')}"
+            )[:2000]
         vals = {
             'cashea_webhook_event_id': event_id,
             'cashea_webhook_state': 'sent' if success else 'failed',
@@ -562,11 +845,16 @@ class PaymentTransaction(models.Model):
             vals['cashea_webhook_sent_at'] = fields.Datetime.now()
             vals['cashea_webhook_last_error'] = False
         else:
-            vals['cashea_webhook_last_error'] = (
-                f"HTTP {result.get('status_code')}: "
-                f"{result.get('response')}"
-            )[:2000]
+            vals['cashea_webhook_last_error'] = error_text
         self.write(vals)
+        if not success:
+            self._cashea_report_error(
+                'cashea_notify_merchant',
+                'CasheaWebhookFailed',
+                error_text or 'Falló el envío del webhook al comercio.',
+                is_error=False,
+                operation='notify_merchant',
+            )
         return success
 
     def _bestpay_schedule_unpaid_notification(self):

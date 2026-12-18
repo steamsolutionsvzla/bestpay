@@ -11,6 +11,7 @@ from odoo import fields, http, _
 from odoo.exceptions import UserError
 from odoo.http import request
 from odoo.tools.mail import html_sanitize
+from odoo.addons.bestpay.utils.api_logger import api_call_logger
 
 from ..services.cashea_client import CasheaApiError, CasheaConfigError
 from ..services.cashea_payload import normalize_plan_stores
@@ -234,6 +235,23 @@ class BestPayCasheaController(http.Controller):
             _logger.exception(
                 "[CASHEA CHECKOUT] No se pudo guardar el último error.")
 
+    def _report_unexpected(self, tx, function_name, error):
+        try:
+            tx._cashea_report_error(
+                function_name,
+                'CasheaUnexpectedException',
+                str(error),
+                is_error=True,
+                exc=error,
+                dedupe_key='cashea_unexpected:%s' % function_name,
+                dedupe_minutes=5,
+                http=True,
+            )
+        except Exception:
+            _logger.exception(
+                "[CASHEA CHECKOUT] No se pudo reportar el error inesperado "
+                "de %s", function_name)
+
     # ------------------------------------------------------------------
     # Página pública del formulario Cashea (dentro del iframe de BestPay)
     # ------------------------------------------------------------------
@@ -241,6 +259,7 @@ class BestPayCasheaController(http.Controller):
         '/pago/cashea/checkout/<string:tx_hash>',
         type='http', auth='none', methods=['GET'], csrf=False,
     )
+    @api_call_logger
     def cashea_checkout_page(self, tx_hash, **kwargs):
         tx = self._transaction_or_not_found(tx_hash)
         if not tx.exists():
@@ -254,6 +273,7 @@ class BestPayCasheaController(http.Controller):
         '/pago/cashea/checkout/<string:tx_hash>/plan',
         type='http', auth='none', methods=['POST'], csrf=False,
     )
+    @api_call_logger
     def cashea_simulate_plan(self, tx_hash, **post):
         tx = self._transaction_or_not_found(tx_hash)
         if not tx.exists():
@@ -292,6 +312,8 @@ class BestPayCasheaController(http.Controller):
             _logger.exception(
                 "[CASHEA CHECKOUT] Error inesperado simulando plan en %s",
                 tx.reference)
+            self._report_unexpected(
+                tx, 'cashea_simulate_plan', error)
             self._store_error(tx, error)
             return self._render(
                 tx, step='identify',
@@ -305,6 +327,7 @@ class BestPayCasheaController(http.Controller):
         '/pago/cashea/checkout/<string:tx_hash>/create',
         type='http', auth='none', methods=['POST'], csrf=False,
     )
+    @api_call_logger
     def cashea_create_order(self, tx_hash, **post):
         tx = self._transaction_or_not_found(tx_hash)
         if not tx.exists():
@@ -332,6 +355,8 @@ class BestPayCasheaController(http.Controller):
             _logger.exception(
                 "[CASHEA CHECKOUT] Error inesperado creando orden en %s",
                 tx.reference)
+            self._report_unexpected(
+                tx, 'cashea_create_order', error)
             self._store_error(tx, error)
             return self._render(
                 tx, step='plan',
@@ -345,6 +370,7 @@ class BestPayCasheaController(http.Controller):
         '/pago/cashea/checkout/<string:tx_hash>/refresh',
         type='http', auth='none', methods=['POST'], csrf=False,
     )
+    @api_call_logger
     def cashea_refresh_order(self, tx_hash, **post):
         tx = self._transaction_or_not_found(tx_hash)
         if not tx.exists():
@@ -359,12 +385,23 @@ class BestPayCasheaController(http.Controller):
         except (CasheaApiError, CasheaConfigError, UserError) as error:
             self._store_error(tx, error)
             return self._render(tx, step='order', error=str(error))
+        except Exception as error:
+            _logger.exception(
+                "[CASHEA CHECKOUT] Error inesperado actualizando orden en %s",
+                tx.reference)
+            self._report_unexpected(
+                tx, 'cashea_refresh_order', error)
+            self._store_error(tx, error)
+            return self._render(
+                tx, step='order',
+                error=_('Ocurrió un error actualizando la orden en Cashea.'))
         return self._render(tx, step='order')
 
     @http.route(
         '/pago/cashea/checkout/<string:tx_hash>/confirm',
         type='http', auth='none', methods=['POST'], csrf=False,
     )
+    @api_call_logger
     def cashea_confirm_down_payment(self, tx_hash, **post):
         tx = self._transaction_or_not_found(tx_hash)
         if not tx.exists():
@@ -390,6 +427,8 @@ class BestPayCasheaController(http.Controller):
             _logger.exception(
                 "[CASHEA CHECKOUT] Error inesperado confirmando inicial en %s",
                 tx.reference)
+            self._report_unexpected(
+                tx, 'cashea_confirm_down_payment', error)
             self._store_error(tx, error)
             return self._render(
                 tx, step='order',

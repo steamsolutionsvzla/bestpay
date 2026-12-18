@@ -258,9 +258,9 @@ class CasheaClient(object):
         return self._request(
             'POST', '/web-checkout', payload=payload, operation='create_order')
 
-    def get_order(self, id_number):
+    def get_order(self, id_number, operation='get_order'):
         return self._request(
-            'GET', f'/orders/{id_number}', operation='get_order')
+            'GET', f'/orders/{id_number}', operation=operation)
 
     def update_order(self, id_number, payload):
         return self._request(
