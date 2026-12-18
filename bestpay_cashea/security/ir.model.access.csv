@@ -1,0 +1,3 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_bestpay_cashea_log_user,access.bestpay.cashea.log.user,model_bestpay_cashea_log,base.group_user,1,0,0,0
+access_bestpay_cashea_log_system,access.bestpay.cashea.log.system,model_bestpay_cashea_log,base.group_system,1,1,1,1

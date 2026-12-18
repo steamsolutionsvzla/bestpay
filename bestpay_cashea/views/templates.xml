@@ -1,0 +1,552 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <template id="checkout_form" name="BestPay Cashea Checkout">
+        <html>
+            <head>
+                <meta charset="utf-8"/>
+                <meta name="viewport" content="width=device-width, initial-scale=1"/>
+                <title>Pagar con Cashea - <t t-esc="merchant_name"/></title>
+                <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet"/>
+                <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet"/>
+                <style>
+                    body {
+                        background: linear-gradient(135deg, #071E42 0%, #0B2A5B 100%);
+                        min-height: 100vh;
+                        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+                        color: #1f2937;
+                    }
+                    .cashea-card {
+                        border: none;
+                        border-radius: 20px;
+                        box-shadow: 0 20px 60px rgba(0, 0, 0, .30);
+                        overflow: hidden;
+                    }
+                    .cashea-header {
+                        background: linear-gradient(135deg, #0A6CFF 0%, #0857D6 100%);
+                        color: #fff;
+                        border-bottom: 5px solid #0B2A5B;
+                        padding: 24px;
+                        text-align: center;
+                    }
+                    .cashea-logo {
+                        max-height: 54px;
+                        max-width: 180px;
+                        object-fit: contain;
+                        background: #fff;
+                        border-radius: 10px;
+                        padding: 6px 10px;
+                        margin-bottom: 12px;
+                    }
+                    .amount-box {
+                        background: #f8f9fa;
+                        border: 2px solid #e9ecef;
+                        border-radius: 15px;
+                        padding: 18px;
+                        text-align: center;
+                        margin-bottom: 20px;
+                    }
+                    .amount-label {
+                        font-size: .72rem;
+                        letter-spacing: .08em;
+                        text-transform: uppercase;
+                        color: #64748b;
+                        font-weight: 700;
+                    }
+                    .amount-value {
+                        font-size: 2rem;
+                        font-weight: 800;
+                        color: #0A6CFF;
+                        line-height: 1.15;
+                    }
+                    .amount-reference {
+                        color: #475569;
+                        font-size: .85rem;
+                        margin-top: 8px;
+                    }
+                    .btn-cashea {
+                        background: #6f2dbd;
+                        border-color: #6f2dbd;
+                        color: #fff;
+                        font-weight: 700;
+                        border-radius: 12px;
+                        padding: 13px 18px;
+                    }
+                    .btn-cashea:hover,
+                    .btn-cashea:focus {
+                        background: #5a219d;
+                        border-color: #5a219d;
+                        color: #fff;
+                    }
+                    .btn-cashea-outline {
+                        background: #fff;
+                        border: 2px solid #6f2dbd;
+                        color: #6f2dbd;
+                        font-weight: 700;
+                        border-radius: 12px;
+                        padding: 12px 18px;
+                    }
+                    .btn-cashea-outline:hover,
+                    .btn-cashea-outline:focus {
+                        background: #f3e9ff;
+                        color: #5a219d;
+                    }
+                    .form-label {
+                        font-weight: 600;
+                        color: #334155;
+                        font-size: .9rem;
+                    }
+                    .form-control, .form-select {
+                        border-radius: 10px;
+                        border: 2px solid #e2e8f0;
+                        padding: 11px 12px;
+                    }
+                    .form-control:focus, .form-select:focus {
+                        border-color: #6f2dbd;
+                        box-shadow: 0 0 0 .2rem rgba(111, 45, 189, .15);
+                    }
+                    .input-group-text {
+                        background: #f3e9ff;
+                        border: 2px solid #e2e8f0;
+                        border-right: none;
+                        color: #6f2dbd;
+                        font-weight: 700;
+                        border-radius: 10px 0 0 10px;
+                    }
+                    .plan-item {
+                        display: flex;
+                        align-items: center;
+                        justify-content: space-between;
+                        gap: 12px;
+                        border: 1.5px solid #e2e8f0;
+                        border-radius: 12px;
+                        padding: 12px 14px;
+                        margin-bottom: 10px;
+                        background: #fff;
+                    }
+                    .plan-item:last-child {
+                        margin-bottom: 0;
+                    }
+                    .plan-label {
+                        font-weight: 700;
+                        color: #0f172a;
+                    }
+                    .plan-meta {
+                        font-size: .8rem;
+                        color: #64748b;
+                    }
+                    .plan-amount {
+                        font-weight: 800;
+                        color: #6f2dbd;
+                        white-space: nowrap;
+                    }
+                    .status-badge {
+                        background: #f3e9ff;
+                        color: #5a219d;
+                        border-radius: 999px;
+                        padding: 4px 10px;
+                        font-size: .75rem;
+                        font-weight: 700;
+                    }
+                    .note-box {
+                        background: #fffbeb;
+                        border: 1px solid #fde68a;
+                        color: #92400e;
+                        border-radius: 10px;
+                        padding: 10px 12px;
+                        font-size: .82rem;
+                    }
+                    .success-box {
+                        background: #ecfdf5;
+                        border: 1px solid #a7f3d0;
+                        color: #065f46;
+                        border-radius: 12px;
+                        padding: 16px;
+                    }
+                    .summary-row {
+                        display: flex;
+                        justify-content: space-between;
+                        gap: 12px;
+                        padding: 7px 0;
+                        border-bottom: 1px dashed #e2e8f0;
+                        font-size: .9rem;
+                    }
+                    .summary-row:last-child {
+                        border-bottom: none;
+                    }
+                    .summary-label {
+                        color: #64748b;
+                    }
+                    .summary-value {
+                        font-weight: 700;
+                        text-align: right;
+                    }
+                    .back-link {
+                        position: fixed;
+                        top: 16px;
+                        left: 16px;
+                        z-index: 2000;
+                        background: #fff;
+                        color: #0A6CFF;
+                        border: 1px solid #0B2A5B;
+                        border-radius: 999px;
+                        padding: 8px 14px;
+                        font-weight: 700;
+                        text-decoration: none;
+                        box-shadow: 0 8px 22px rgba(0, 0, 0, .18);
+                        font-size: 13px;
+                    }
+                </style>
+            </head>
+            <body>
+                <a t-if="back_url" t-att-href="back_url" target="_top" class="back-link">
+                    <i class="fa fa-arrow-left me-1"/>
+                    Volver a métodos
+                </a>
+                <div class="container py-4 py-md-5">
+                    <div class="row justify-content-center">
+                        <div class="col-md-8 col-lg-6">
+                            <div class="card cashea-card">
+                                <div class="cashea-header">
+                                    <t t-if="logo_url">
+                                        <img t-att-src="logo_url" class="cashea-logo" alt="Logo"/>
+                                    </t>
+                                    <h3 class="mb-1">
+                                        <i class="fa fa-credit-card me-2"/>
+                                        Pago con Cashea
+                                    </h3>
+                                    <p class="mb-0 opacity-75">
+                                        <t t-esc="merchant_name"/>
+                                    </p>
+                                </div>
+                                <div class="card-body p-4 p-md-5">
+                                    <t t-if="merchant_message">
+                                        <div class="mb-3 small text-muted">
+                                            <t t-out="merchant_message"/>
+                                        </div>
+                                    </t>
+
+                                    <div class="amount-box">
+                                        <div class="amount-label">Monto a pagar</div>
+                                        <div class="amount-value">
+                                            <t t-esc="amount_display"/>
+                                        </div>
+                                        <div class="amount-reference">
+                                            Referencia: <strong><t t-esc="reference"/></strong>
+                                        </div>
+                                    </div>
+
+                                    <t t-if="error">
+                                        <div class="alert alert-danger py-2 small" role="alert">
+                                            <i class="fa fa-exclamation-triangle me-1"/>
+                                            <t t-esc="error"/>
+                                        </div>
+                                    </t>
+
+                                    <!-- PASO 1: CÉDULA Y EMAIL -->
+                                    <t t-if="step == 'identify'">
+                                        <div class="text-center mb-3">
+                                            <h5 class="fw-bold mb-1">Confirma tu cédula</h5>
+                                            <p class="text-muted small mb-0">
+                                                Consulta tu plan de pagos con Cashea.
+                                            </p>
+                                        </div>
+                                        <form method="post"
+                                              t-attf-action="{{ action_base }}/plan">
+                                            <div class="mb-3">
+                                                <label class="form-label" for="cashea-identification">
+                                                    Documento de identidad
+                                                </label>
+                                                <div class="input-group">
+                                                    <span class="input-group-text">V</span>
+                                                    <input type="text"
+                                                           id="cashea-identification"
+                                                           name="identification_number"
+                                                           class="form-control"
+                                                           inputmode="numeric"
+                                                           pattern="[0-9]*"
+                                                           maxlength="10"
+                                                           required="required"
+                                                           placeholder="12345678"
+                                                           t-att-value="identification"/>
+                                                </div>
+                                                <div class="form-text">
+                                                    Solo números, sin puntos ni guiones.
+                                                </div>
+                                            </div>
+                                            <div class="mb-4">
+                                                <label class="form-label" for="cashea-email">
+                                                    Correo electrónico
+                                                </label>
+                                                <input type="email"
+                                                       id="cashea-email"
+                                                       name="email"
+                                                       class="form-control"
+                                                       required="required"
+                                                       placeholder="correo@ejemplo.com"
+                                                       t-att-value="email"/>
+                                            </div>
+                                            <button type="submit" class="btn btn-cashea w-100">
+                                                Consultar plan con Cashea
+                                                <i class="fa fa-arrow-right ms-1"/>
+                                            </button>
+                                        </form>
+                                    </t>
+
+                                    <!-- PASO 2: PLAN SIMULADO -->
+                                    <t t-elif="step == 'plan'">
+                                        <div class="d-flex justify-content-between align-items-center mb-3">
+                                            <h5 class="fw-bold mb-0">Tu plan con Cashea</h5>
+                                            <span class="status-badge">Simulación</span>
+                                        </div>
+                                        <t t-if="plan_display">
+                                            <t t-foreach="plan_display" t-as="store">
+                                                <div t-if="len(plan_display) &gt; 1"
+                                                     class="small text-muted mb-1">
+                                                    Tienda <t t-esc="store['store_id']"/>
+                                                </div>
+                                                <t t-if="store['initial']">
+                                                    <div class="plan-item" style="border-color:#c4a7e7;background:#faf7ff;">
+                                                        <div>
+                                                            <div class="plan-label">
+                                                                Inicial (hoy)
+                                                            </div>
+                                                            <div class="plan-meta">
+                                                                <t t-if="store['initial']['date']">
+                                                                    <t t-esc="store['initial']['date']"/>
+                                                                </t>
+                                                            </div>
+                                                        </div>
+                                                        <div class="plan-amount">
+                                                            <t t-esc="store['initial']['amount']"/>
+                                                        </div>
+                                                    </div>
+                                                </t>
+                                                <t t-foreach="store['installments']" t-as="inst">
+                                                    <div class="plan-item">
+                                                        <div>
+                                                            <div class="plan-label">
+                                                                Cuota <t t-esc="inst['number']"/>
+                                                            </div>
+                                                            <div class="plan-meta">
+                                                                <t t-if="inst['date']">
+                                                                    Vence: <t t-esc="inst['date']"/>
+                                                                </t>
+                                                                <t t-else="">
+                                                                    Fecha por confirmar
+                                                                </t>
+                                                            </div>
+                                                        </div>
+                                                        <div class="plan-amount">
+                                                            <t t-esc="inst['amount']"/>
+                                                        </div>
+                                                    </div>
+                                                </t>
+                                            </t>
+                                        </t>
+                                        <t t-else="">
+                                            <div class="alert alert-light border small">
+                                                Cashea no detalló las cuotas en la
+                                                simulación. Puedes continuar para
+                                                crear la orden.
+                                            </div>
+                                        </t>
+                                        <div class="note-box my-3">
+                                            <i class="fa fa-info-circle me-1"/>
+                                            Los montos son referenciales y pueden
+                                            actualizarse al crear la orden en Cashea.
+                                        </div>
+                                        <form method="post"
+                                              t-attf-action="{{ action_base }}/create">
+                                            <button type="submit" class="btn btn-cashea w-100">
+                                                Continuar con Cashea
+                                                <i class="fa fa-arrow-right ms-1"/>
+                                            </button>
+                                        </form>
+                                        <a t-attf-href="{{ action_base }}"
+                                           class="btn btn-link w-100 mt-2 text-decoration-none">
+                                            Cambiar cédula o correo
+                                        </a>
+                                    </t>
+
+                                    <!-- PASO 3: ORDEN CREADA -->
+                                    <t t-elif="step == 'order'">
+                                        <div class="d-flex justify-content-between align-items-center mb-3">
+                                            <h5 class="fw-bold mb-0">Orden Cashea</h5>
+                                            <span class="status-badge">
+                                                <t t-esc="cashea_status or 'IN_PROGRESS'"/>
+                                            </span>
+                                        </div>
+                                        <div class="summary-row">
+                                            <span class="summary-label">Orden Cashea (idNumber)</span>
+                                            <span class="summary-value"><t t-esc="order_id"/></span>
+                                        </div>
+                                        <div class="summary-row">
+                                            <span class="summary-label">Pago inicial</span>
+                                            <span class="summary-value">
+                                                <t t-esc="down_payment_display or 'Por confirmar'"/>
+                                            </span>
+                                        </div>
+                                        <div class="summary-row">
+                                            <span class="summary-label">Monto financiado</span>
+                                            <span class="summary-value">
+                                                <t t-esc="financed_display or 'Por confirmar'"/>
+                                            </span>
+                                        </div>
+
+                                        <t t-if="plan_display">
+                                            <div class="mt-3">
+                                                <div class="small text-muted fw-bold text-uppercase mb-2">
+                                                    Plan de cuotas
+                                                </div>
+                                                <t t-foreach="plan_display" t-as="store">
+                                                    <t t-if="store['initial']">
+                                                        <div class="plan-item" style="border-color:#c4a7e7;background:#faf7ff;">
+                                                            <div>
+                                                                <div class="plan-label">
+                                                                    Inicial (hoy)
+                                                                </div>
+                                                            </div>
+                                                            <div class="plan-amount">
+                                                                <t t-esc="store['initial']['amount']"/>
+                                                            </div>
+                                                        </div>
+                                                    </t>
+                                                    <t t-foreach="store['installments']" t-as="inst">
+                                                        <div class="plan-item">
+                                                            <div>
+                                                                <div class="plan-label">
+                                                                    Cuota <t t-esc="inst['number']"/>
+                                                                </div>
+                                                                <div class="plan-meta">
+                                                                    <t t-if="inst['date']">
+                                                                        Vence: <t t-esc="inst['date']"/>
+                                                                    </t>
+                                                                </div>
+                                                            </div>
+                                                            <div class="plan-amount">
+                                                                <t t-esc="inst['amount']"/>
+                                                            </div>
+                                                        </div>
+                                                    </t>
+                                                </t>
+                                            </div>
+                                        </t>
+
+                                        <t t-if="allow_test_down_payment">
+                                            <div class="note-box my-3">
+                                                <i class="fa fa-flask me-1"/>
+                                                <strong>Modo prueba:</strong> la confirmación
+                                                del pago inicial desde BestPay está habilitada
+                                                solo para QA/demostración. No representa un cobro real.
+                                            </div>
+                                            <form method="post"
+                                                  t-attf-action="{{ action_base }}/confirm">
+                                                <button type="submit" class="btn btn-cashea w-100">
+                                                    Confirmar pago inicial (modo prueba)
+                                                </button>
+                                            </form>
+                                        </t>
+                                        <t t-else="">
+                                            <div class="note-box my-3">
+                                                <i class="fa fa-lock me-1"/>
+                                                El pago inicial se confirma con el flujo de
+                                                cobro configurado por BestPay.
+                                            </div>
+                                        </t>
+
+                                        <form method="post"
+                                              t-attf-action="{{ action_base }}/refresh"
+                                              class="mt-2">
+                                            <button type="submit" class="btn btn-cashea-outline w-100">
+                                                <i class="fa fa-sync-alt me-1"/>
+                                                Actualizar estado en Cashea
+                                            </button>
+                                        </form>
+                                    </t>
+
+                                    <!-- PASO 4: PAGO CONFIRMADO -->
+                                    <t t-elif="step == 'done'">
+                                        <div class="success-box text-center mb-3">
+                                            <i class="fa fa-check-circle fa-2x mb-2"/>
+                                            <h5 class="fw-bold mb-1">Pago confirmado con Cashea</h5>
+                                            <p class="mb-0 small">
+                                                La orden Cashea fue confirmada.
+                                            </p>
+                                        </div>
+                                        <div class="summary-row">
+                                            <span class="summary-label">Orden Cashea</span>
+                                            <span class="summary-value"><t t-esc="order_id"/></span>
+                                        </div>
+                                        <div class="summary-row">
+                                            <span class="summary-label">Estado Cashea</span>
+                                            <span class="summary-value"><t t-esc="cashea_status"/></span>
+                                        </div>
+                                        <div class="note-box my-2">
+                                            <i class="fa fa-info-circle me-1"/>
+                                            <t t-if="cashea_status == 'IN_PROGRESS'">
+                                                El pago inicial quedó confirmado. Cashea mantiene
+                                                la orden en proceso hasta que se paguen las cuotas
+                                                financiadas.
+                                            </t>
+                                            <t t-elif="cashea_status == 'CLOSED'">
+                                                Todas las cuotas de la orden fueron pagadas.
+                                            </t>
+                                            <t t-elif="cashea_status == 'CANCELLED'">
+                                                La orden fue cancelada en Cashea.
+                                            </t>
+                                            <t t-else="">
+                                                Orden activa en Cashea.
+                                            </t>
+                                        </div>
+                                        <div class="summary-row">
+                                            <span class="summary-label">Pago inicial</span>
+                                            <span class="summary-value"><t t-esc="down_payment_display"/></span>
+                                        </div>
+                                        <div class="summary-row">
+                                            <span class="summary-label">Monto financiado</span>
+                                            <span class="summary-value"><t t-esc="financed_display"/></span>
+                                        </div>
+                                        <div t-if="confirmed_at" class="small text-muted text-center mt-2">
+                                            Confirmado el <t t-esc="confirmed_at"/>
+                                        </div>
+                                        <div class="d-grid gap-2 mt-4">
+                                            <a t-if="return_url" t-att-href="return_url"
+                                               target="_top" class="btn btn-cashea">
+                                                Volver al comercio
+                                            </a>
+                                            <a t-if="back_url and not return_url"
+                                               t-att-href="back_url"
+                                               target="_top" class="btn btn-cashea">
+                                                Volver a métodos de pago
+                                            </a>
+                                        </div>
+                                    </t>
+
+                                    <!-- ESTADO NO DISPONIBLE -->
+                                    <t t-elif="step == 'unavailable'">
+                                        <div class="alert alert-warning text-center">
+                                            <i class="fa fa-exclamation-triangle fa-2x mb-2"/>
+                                            <h5 class="fw-bold mb-1">Este pago ya no está disponible</h5>
+                                            <p class="mb-0 small">
+                                                <t t-esc="unavailable_reason or 'La transacción fue cancelada, venció o no pudo procesarse.'"/>
+                                            </p>
+                                        </div>
+                                        <a t-if="back_url" t-att-href="back_url"
+                                           target="_top" class="btn btn-cashea w-100">
+                                            Volver a métodos de pago
+                                        </a>
+                                    </t>
+
+                                    <p class="text-center text-muted small mt-4 mb-0">
+                                        <i class="fa fa-lock me-1"/>
+                                        Procesado por BestPay con Cashea
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </body>
+        </html>
+    </template>
+</odoo>

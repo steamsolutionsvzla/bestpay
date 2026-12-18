@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="payment_provider_form_view_cashea" model="ir.ui.view">
+        <field name="name">payment.provider.form.cashea</field>
+        <field name="model">payment.provider</field>
+        <field name="inherit_id" ref="payment.payment_provider_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//sheet" position="inside">
+                <group string="Configuración Cashea (BestPay)"
+                       invisible="code != 'cashea'">
+                    <group>
+                        <field name="cashea_api_url"
+                               placeholder="https://external.cashea.app"/>
+                        <field name="cashea_api_timeout"/>
+                    </group>
+                    <group>
+                        <field name="cashea_delivery_method"
+                               placeholder="IN_STORE"/>
+                        <field name="cashea_allow_test_down_payment"/>
+                    </group>
+                    <group string="Payload de creación">
+                        <field name="cashea_terms_and_conditions"/>
+                    </group>
+                </group>
+            </xpath>
+        </field>
+    </record>
+</odoo>

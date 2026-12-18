@@ -1,0 +1,30 @@
+{
+    'name': 'BestPay - Cashea',
+    'version': '19.0.1.0.0',
+    'category': 'Accounting/Payment',
+    'summary': 'Integración Cashea Web Checkout Direct API para BestPay',
+    'author': 'Steam Solution',
+    'depends': [
+        'payment',
+        'account_payment',
+        'bestpay',
+    ],
+    'data': [
+        'security/ir.model.access.csv',
+        'data/account_payment_method_data.xml',
+        'data/payment_provider_data.xml',
+        'views/cashea_log_views.xml',
+        'views/res_partner_views.xml',
+        'views/payment_provider_views.xml',
+        'views/payment_transaction_views.xml',
+        'views/templates.xml',
+    ],
+    'external_dependencies': {
+        'python': ['requests'],
+    },
+    'post_init_hook': 'post_init_hook',
+    'installable': True,
+    'application': False,
+    'auto_install': False,
+    'license': 'LGPL-3',
+}

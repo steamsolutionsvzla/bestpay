@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_partner_form_inherit_bestpay_cashea" model="ir.ui.view">
+        <field name="name">res.partner.form.inherit.bestpay.cashea</field>
+        <field name="model">res.partner</field>
+        <field name="inherit_id" ref="base.view_partner_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//page[@name='bestpay_api']" position="after">
+                <page string="API Cashea (BestPay)"
+                      name="bestpay_cashea"
+                      invisible="not is_api_client">
+                    <div invisible="%(bestpay_cashea.payment_provider_cashea)d not in allowed_provider_ids">
+                        <group string="Credenciales de Cashea">
+                            <group>
+                                <field name="cashea_store_id"
+                                       placeholder="Ej: 12467"
+                                       required="%(bestpay_cashea.payment_provider_cashea)d in allowed_provider_ids and is_api_client"/>
+                                <field name="cashea_external_client_id"
+                                       placeholder="Ej: 1097"
+                                       required="%(bestpay_cashea.payment_provider_cashea)d in allowed_provider_ids and is_api_client"/>
+                            </group>
+                            <group>
+                                <field name="cashea_api_key"
+                                       widget="password_toggle"
+                                       required="%(bestpay_cashea.payment_provider_cashea)d in allowed_provider_ids and is_api_client"/>
+                            </group>
+                        </group>
+                        <div class="alert alert-info" role="alert">
+                            <i class="fa fa-info-circle me-1"/>
+                            Las credenciales de Cashea son por comercio. La URL
+                            de la API se configura en el proveedor Cashea.
+                        </div>
+                    </div>
+                    <div invisible="%(bestpay_cashea.payment_provider_cashea)d in allowed_provider_ids">
+                        <p class="text-muted text-center py-3">
+                            Seleccione "Cashea" en la lista de proveedores
+                            permitidos para habilitar sus credenciales.
+                        </p>
+                    </div>
+                </page>
+            </xpath>
+        </field>
+    </record>
+</odoo>
