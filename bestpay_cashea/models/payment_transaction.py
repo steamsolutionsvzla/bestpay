@@ -373,29 +373,68 @@ class PaymentTransaction(models.Model):
         )
 
     def _cashea_log_api_call(self, entry):
-        """Guarda una línea de traza por cada llamada HTTP a Cashea."""
+        """Guarda la traza y la comunicación con Cashea en los logs del core."""
         self.ensure_one()
+        timestamp = fields.Datetime.to_string(fields.Datetime.now())
+        operation = entry.get('operation') or ''
+        method = entry.get('method') or ''
+        endpoint = entry.get('endpoint') or ''
+        http_status = int(entry.get('http_status') or 0)
+        success = bool(entry.get('success'))
+        duration_ms = int(entry.get('duration_ms') or 0)
+        error = entry.get('error') or False
+        request_payload = sanitize_trace(entry.get('request_payload'))
+        request_params = sanitize_trace(entry.get('request_params'))
+        response_body = sanitize_trace(entry.get('response_body'))
         values = {
             'transaction_id': self.id,
             'occurred_at': fields.Datetime.now(),
-            'operation': entry.get('operation') or '',
-            'method': entry.get('method') or '',
-            'endpoint': entry.get('endpoint') or '',
-            'http_status': int(entry.get('http_status') or 0),
-            'success': bool(entry.get('success')),
-            'duration_ms': int(entry.get('duration_ms') or 0),
-            'request_payload': self._cashea_json(
-                sanitize_trace(entry.get('request_payload'))),
-            'request_params': self._cashea_json(
-                sanitize_trace(entry.get('request_params')))
-                if entry.get('request_params') else False,
-            'response_body': self._cashea_json(
-                sanitize_trace(entry.get('response_body')))
-                if entry.get('response_body') not in (None, '') else False,
-            'error': entry.get('error') or False,
+            'operation': operation,
+            'method': method,
+            'endpoint': endpoint,
+            'http_status': http_status,
+            'success': success,
+            'duration_ms': duration_ms,
+            'request_payload': self._cashea_json(request_payload),
+            'request_params': self._cashea_json(request_params)
+                if request_params else False,
+            'response_body': self._cashea_json(response_body)
+                if response_body not in (None, '') else False,
+            'error': error,
         }
         self.env['bestpay.cashea.log'].sudo().create(values)
-        if not values['success']:
+
+        label = operation or endpoint or 'cashea'
+        out_entry = {
+            'fecha': timestamp,
+            'operacion': operation,
+            'metodo': method,
+            'endpoint': endpoint,
+            'request': request_payload,
+            'params': request_params,
+        }
+        in_entry = {
+            'fecha': timestamp,
+            'operacion': operation,
+            'http_status': http_status,
+            'success': success,
+            'duration_ms': duration_ms,
+            'response': response_body,
+            'error': error,
+        }
+        out_block = (
+            f"=== SALIDA CASHEA · {label} · {timestamp} ===\n"
+            f"{json.dumps(out_entry, ensure_ascii=False, indent=2)}\n\n"
+        )
+        in_block = (
+            f"=== ENTRADA CASHEA · {label} · {timestamp} ===\n"
+            f"{json.dumps(in_entry, ensure_ascii=False, indent=2)}\n\n"
+        )
+        self.write({
+            'bank_out_log': (self.bank_out_log or '') + out_block,
+            'bank_in_log': (self.bank_in_log or '') + in_block,
+        })
+        if not success:
             self._cashea_report_api_failure(entry)
 
     def _cashea_validate_ready(self):
@@ -487,9 +526,24 @@ class PaymentTransaction(models.Model):
         checkout_url = (
             f"{base_url}/pago/cashea/checkout/{self.uuid_hash}"
         )
+        response_to_client = {
+            'status': 'success',
+            'transaction_id': self.id,
+            'odoo_reference': self.reference,
+            'external_reference': self.external_reference,
+            'uuid_hash': self.uuid_hash,
+            'flow_type': 'direct_api',
+            'payment_details': {
+                'payment_link': checkout_url,
+                'uuid_hash': self.uuid_hash,
+                'flow_type': 'direct_api',
+            },
+        }
         self.write({
             'bestpay_flow_type': 'direct_api',
             'cashea_invoice_id': self.reference,
+            'payment_request_response': json.dumps(
+                response_to_client, ensure_ascii=False, indent=4),
         })
         return {
             'payment_link': checkout_url,

@@ -5,75 +5,11 @@
         <field name="model">payment.transaction</field>
         <field name="inherit_id" ref="bestpay.view_payment_transaction_form_bestpay"/>
         <field name="arch" type="xml">
-            <xpath expr="//notebook" position="inside">
-                <page string="Cashea" name="cashea_info"
-                      invisible="provider_code != 'cashea'">
-                    <group>
-                        <group string="Orden Cashea">
-                            <field name="cashea_order_id"/>
-                            <field name="cashea_invoice_id"/>
-                            <field name="cashea_status"/>
-                            <field name="cashea_installment_plan_id"/>
-                            <field name="cashea_payer_identification"/>
-                            <field name="cashea_customer_email"/>
-                        </group>
-                        <group string="Pago inicial y financiamiento">
-                            <field name="cashea_down_payment"/>
-                            <field name="cashea_financed_amount"/>
-                            <field name="cashea_confirmed_at"/>
-                            <field name="cashea_last_sync_at"/>
-                            <field name="cashea_last_error"/>
-                        </group>
-                    </group>
-                    <group>
-                        <button name="action_cashea_refresh_order"
-                                string="Consultar orden en Cashea"
-                                type="object"
-                                class="btn-secondary"
-                                invisible="not cashea_order_id"/>
-                    </group>
-                    <group string="Detalle de la orden (respuesta Cashea)">
-                        <field name="cashea_order_details"
-                               widget="ace"
-                               options="{'mode': 'javascript'}"
-                               readonly="1" nolabel="1"/>
-                    </group>
-                    <group string="Plan simulado">
-                        <field name="cashea_plan_response"
-                               widget="ace"
-                               options="{'mode': 'javascript'}"
-                               readonly="1" nolabel="1"/>
-                    </group>
-                    <group string="Respuesta confirmación inicial">
-                        <field name="cashea_down_payment_response"
-                               widget="ace"
-                               options="{'mode': 'javascript'}"
-                               readonly="1" nolabel="1"/>
-                    </group>
-                    <group string="Traza completa de llamadas a Cashea">
-                        <field name="cashea_log_ids" nolabel="1" readonly="1"/>
-                    </group>
-                    <group string="Última comunicación (resumen)">
-                        <group>
-                            <field name="cashea_last_request"
-                                   widget="ace"
-                                   options="{'mode': 'javascript'}"
-                                   readonly="1"/>
-                        </group>
-                        <group>
-                            <field name="cashea_last_response"
-                                   widget="ace"
-                                   options="{'mode': 'javascript'}"
-                                   readonly="1"/>
-                        </group>
-                    </group>
-                    <group string="Webhook al comercio">
-                        <field name="cashea_webhook_event_id"/>
-                        <field name="cashea_webhook_state"/>
-                        <field name="cashea_webhook_sent_at"/>
-                        <field name="cashea_webhook_last_error"/>
-                    </group>
-                </page>
+            <!-- Sin pestaña nueva: Cashea usa los logs existentes de la
+                 transacción (bank_in_log / bank_out_log). -->
+            <xpath expr="//field[@name='payment_request_response']" position="after">
+                <field name="cashea_order_id"
+                       invisible="provider_code != 'cashea'"/>
             </xpath>
         </field>
     </record>
