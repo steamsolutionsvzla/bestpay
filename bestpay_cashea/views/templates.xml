@@ -36,11 +36,11 @@
                         background: #FFFFFF;
                     }
                     .cashea-header {
-                        background: #FFE600;
-                        color: #1A1A1A;
+                        background: linear-gradient(135deg, #0A6CFF 0%, #0857D6 100%);
+                        color: #FFFFFF;
                         padding: 20px 24px;
                         text-align: center;
-                        border-bottom: 1px solid #E5E5E5;
+                        border-bottom: 5px solid #0B2A5B;
                     }
                     .cashea-logo {
                         width: 44px;
@@ -56,8 +56,8 @@
                         letter-spacing: -.01em;
                     }
                     .cashea-header p {
-                        color: #1A1A1A;
-                        opacity: .75;
+                        color: #FFFFFF;
+                        opacity: .78;
                     }
                     .amount-box {
                         background: #FFFFFF;
