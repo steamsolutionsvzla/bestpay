@@ -17,7 +17,10 @@ from ..services.cashea_client import (
 )
 from ..services.cashea_payload import (
     build_create_order_payload,
+    build_installment_rows,
     build_payment_plan_payload,
+    compact_request_summary,
+    compact_response_summary,
     digits_only,
     extract_down_payment,
     extract_financed_amount,
@@ -38,7 +41,7 @@ class PaymentTransaction(models.Model):
 
     # Datos de la orden Cashea. Se guardan en la transacción BestPay.
     cashea_order_id = fields.Char(
-        string='Cashea Order ID (idNumber)',
+        string='Orden de Cashea',
         index=True,
         copy=False,
         readonly=True,
@@ -60,7 +63,19 @@ class PaymentTransaction(models.Model):
     cashea_log_ids = fields.One2many(
         'bestpay.cashea.log',
         'transaction_id',
-        string='Traza de llamadas a Cashea',
+        string='Logs Cashea',
+        readonly=True,
+    )
+    cashea_installment_ids = fields.One2many(
+        'bestpay.cashea.installment',
+        'transaction_id',
+        string='Pagos del plan',
+        readonly=True,
+    )
+    cashea_audit_ids = fields.One2many(
+        'bestpay.cashea.audit',
+        'transaction_id',
+        string='Auditoría Cashea',
         readonly=True,
     )
     cashea_installment_plan_id = fields.Integer(
@@ -373,7 +388,7 @@ class PaymentTransaction(models.Model):
         )
 
     def _cashea_log_api_call(self, entry):
-        """Guarda la traza y la comunicación con Cashea en los logs del core."""
+        """Guarda la traza resumida de cada llamada HTTP a Cashea."""
         self.ensure_one()
         timestamp = fields.Datetime.to_string(fields.Datetime.now())
         operation = entry.get('operation') or ''
@@ -383,9 +398,10 @@ class PaymentTransaction(models.Model):
         success = bool(entry.get('success'))
         duration_ms = int(entry.get('duration_ms') or 0)
         error = entry.get('error') or False
-        request_payload = sanitize_trace(entry.get('request_payload'))
-        request_params = sanitize_trace(entry.get('request_params'))
-        response_body = sanitize_trace(entry.get('response_body'))
+        request_summary = compact_request_summary(
+            entry.get('request_payload'), entry.get('request_params'))
+        response_summary = compact_response_summary(
+            entry.get('response_body'))
         values = {
             'transaction_id': self.id,
             'occurred_at': fields.Datetime.now(),
@@ -395,47 +411,83 @@ class PaymentTransaction(models.Model):
             'http_status': http_status,
             'success': success,
             'duration_ms': duration_ms,
-            'request_payload': self._cashea_json(request_payload),
-            'request_params': self._cashea_json(request_params)
-                if request_params else False,
-            'response_body': self._cashea_json(response_body)
-                if response_body not in (None, '') else False,
+            'request_payload': self._cashea_json(request_summary),
+            'request_params': False,
+            'response_body': self._cashea_json(response_summary)
+                if response_summary not in (None, '') else False,
             'error': error,
         }
         self.env['bestpay.cashea.log'].sudo().create(values)
-
-        label = operation or endpoint or 'cashea'
-        out_entry = {
-            'fecha': timestamp,
-            'operacion': operation,
-            'metodo': method,
-            'endpoint': endpoint,
-            'request': request_payload,
-            'params': request_params,
-        }
-        in_entry = {
-            'fecha': timestamp,
-            'operacion': operation,
-            'http_status': http_status,
-            'success': success,
-            'duration_ms': duration_ms,
-            'response': response_body,
-            'error': error,
-        }
-        out_block = (
-            f"=== SALIDA CASHEA · {label} · {timestamp} ===\n"
-            f"{json.dumps(out_entry, ensure_ascii=False, indent=2)}\n\n"
-        )
-        in_block = (
-            f"=== ENTRADA CASHEA · {label} · {timestamp} ===\n"
-            f"{json.dumps(in_entry, ensure_ascii=False, indent=2)}\n\n"
-        )
-        self.write({
-            'bank_out_log': (self.bank_out_log or '') + out_block,
-            'bank_in_log': (self.bank_in_log or '') + in_block,
-        })
         if not success:
             self._cashea_report_api_failure(entry)
+
+    def _cashea_audit(self, event_type, description, details=None,
+                      occurred_at=None):
+        self.ensure_one()
+        vals = {
+            'transaction_id': self.id,
+            'occurred_at': occurred_at or fields.Datetime.now(),
+            'event_type': event_type,
+            'description': description,
+            'user_name': self.env.user.name or '',
+        }
+        if details:
+            vals['details'] = self._cashea_json(sanitize_trace(details))
+        return self.env['bestpay.cashea.audit'].sudo().create(vals)
+
+    def _cashea_sync_installments_from_plan(self, response):
+        self.ensure_one()
+        rows = build_installment_rows(response)
+        self.cashea_installment_ids.sudo().unlink()
+        if rows:
+            vals_list = []
+            for row in rows:
+                vals_list.append({
+                    'transaction_id': self.id,
+                    'store_id': row.get('store_id') or False,
+                    'installment_number': row.get('installment_number') or 0,
+                    'concept': row.get('concept') or 'installment',
+                    'scheduled_date': row.get('scheduled_date') or False,
+                    'amount': row.get('amount') or 0.0,
+                    'status': 'pending',
+                    'source': 'plan',
+                })
+            self.env['bestpay.cashea.installment'].sudo().create(vals_list)
+        self._cashea_apply_installment_statuses()
+
+    def _cashea_apply_installment_statuses(self, order_status=None):
+        self.ensure_one()
+        status = str(order_status or self.cashea_status or '').upper()
+        for row in self.cashea_installment_ids:
+            if status == 'CANCELLED' or self.state in (
+                    'cancel', 'no_pagado'):
+                new_status = 'cancelled'
+            elif status == 'CLOSED':
+                new_status = 'approved'
+            elif row.concept == 'initial':
+                new_status = (
+                    'approved' if self.cashea_confirmed_at else 'pending')
+            else:
+                new_status = (
+                    row.status if row.status in (
+                        'approved', 'cancelled') else 'pending')
+            if row.status != new_status:
+                row.write({'status': new_status})
+
+    def _cashea_sync_installment_order_data(self, order_data):
+        self.ensure_one()
+        down_payment = extract_down_payment(order_data)
+        if down_payment:
+            try:
+                amount = parse_amount(down_payment)
+            except Exception:
+                amount = None
+            if amount is not None:
+                initial = self.cashea_installment_ids.filtered(
+                    lambda row: row.concept == 'initial')[:1]
+                if initial:
+                    initial.write({'amount': amount, 'source': 'order'})
+        self._cashea_apply_installment_statuses()
 
     def _cashea_validate_ready(self):
         self.ensure_one()
@@ -479,9 +531,11 @@ class PaymentTransaction(models.Model):
 
     def _cashea_sync_order_values(self, order_data, clear_error=False):
         self.ensure_one()
+        old_status = self.cashea_status
         vals = {
             'cashea_order_details': self._cashea_sanitized_json(order_data),
-            'cashea_last_response': self._cashea_sanitized_json(order_data),
+            'cashea_last_response': self._cashea_json(
+                compact_response_summary(order_data)),
             'cashea_last_sync_at': fields.Datetime.now(),
         }
         status = extract_status(order_data)
@@ -496,6 +550,13 @@ class PaymentTransaction(models.Model):
         if clear_error:
             vals['cashea_last_error'] = False
         self.write(vals)
+        if status and old_status and status != old_status:
+            self._cashea_audit(
+                'status_changed',
+                f'Estado de la orden actualizado: {old_status} → {status}',
+                {'old_status': old_status, 'new_status': status},
+            )
+        self._cashea_sync_installment_order_data(order_data)
         return vals
 
     # ------------------------------------------------------------------
@@ -581,10 +642,19 @@ class PaymentTransaction(models.Model):
             'cashea_payer_identification': identification,
             'cashea_plan_response': self._cashea_json(response),
             'cashea_installment_plan_id': plan_id_int,
-            'cashea_last_request': self._cashea_sanitized_json(payload),
-            'cashea_last_response': self._cashea_sanitized_json(response),
+            'cashea_last_request': self._cashea_json(
+                compact_request_summary(payload)),
+            'cashea_last_response': self._cashea_json(
+                compact_response_summary(response)),
             'cashea_last_error': False,
         })
+        self._cashea_sync_installments_from_plan(response)
+        self._cashea_audit(
+            'plan_simulated',
+            'Plan de pagos simulado',
+            {'plan_id': plan_id_int, 'installments': len(
+                self.cashea_installment_ids)},
+        )
         return response
 
     def _cashea_create_order(self, identification_number, email):
@@ -647,8 +717,10 @@ class PaymentTransaction(models.Model):
             'cashea_installment_plan_id': payload.get('installmentPlanId') or 1,
             'cashea_status': extract_status(response) or 'IN_PROGRESS',
             'cashea_order_details': self._cashea_sanitized_json(response),
-            'cashea_last_request': self._cashea_sanitized_json(payload),
-            'cashea_last_response': self._cashea_sanitized_json(response),
+            'cashea_last_request': self._cashea_json(
+                compact_request_summary(payload)),
+            'cashea_last_response': self._cashea_json(
+                compact_response_summary(response)),
             'cashea_last_error': False,
         }
         down_payment = extract_down_payment(response)
@@ -658,6 +730,17 @@ class PaymentTransaction(models.Model):
         if financed:
             vals['cashea_financed_amount'] = financed
         self.write(vals)
+        self._cashea_sync_installment_order_data(response)
+        self._cashea_audit(
+            'order_created',
+            f'Orden de Cashea creada #{order_id}',
+            {
+                'order_id': order_id,
+                'status': vals.get('cashea_status'),
+                'down_payment': down_payment,
+                'financed_amount': financed,
+            },
+        )
 
         # Refrescar con GET /orders/{idNumber} para obtener el monto exacto
         # del inicial y el detalle real de la orden.
@@ -742,6 +825,12 @@ class PaymentTransaction(models.Model):
             'cashea_confirmed_at': fields.Datetime.now(),
             'cashea_last_error': False,
         })
+        self._cashea_apply_installment_statuses()
+        self._cashea_audit(
+            'initial_confirmed',
+            'Pago inicial confirmado',
+            {'amount': amount},
+        )
         try:
             fresh = client.get_order(
                 self.cashea_order_id, operation='post_confirm_get_order')
@@ -769,6 +858,11 @@ class PaymentTransaction(models.Model):
                 'cashea_status': 'CANCELLED',
                 'cashea_last_error': False,
             })
+            self._cashea_apply_installment_statuses('CANCELLED')
+            self._cashea_audit(
+                'order_cancelled',
+                f'Orden de Cashea cancelada #{self.cashea_order_id}',
+            )
         except Exception as error:
             _logger.warning(
                 "[CASHEA] No se pudo cancelar la orden %s: %s",
@@ -792,9 +886,12 @@ class PaymentTransaction(models.Model):
         if vals.get('state') in ('cancel', 'no_pagado') and \
                 not self.env.context.get('cashea_skip_cancel'):
             for tx in self:
-                if tx.provider_id.code == 'cashea' and tx.cashea_order_id \
-                        and tx.cashea_status not in ('CANCELLED', 'CLOSED'):
-                    tx._cashea_cancel_order_silent()
+                if tx.provider_id.code == 'cashea':
+                    tx._cashea_apply_installment_statuses()
+                    if tx.cashea_order_id \
+                            and tx.cashea_status not in (
+                                'CANCELLED', 'CLOSED'):
+                        tx._cashea_cancel_order_silent()
         return res
 
     def action_cashea_refresh_order(self):
@@ -883,6 +980,11 @@ class PaymentTransaction(models.Model):
                 exc=error,
                 operation='notify_merchant',
             )
+            self._cashea_audit(
+                'webhook_failed',
+                'Webhook al comercio fallido',
+                {'event_type': event_type, 'error': str(error)[:300]},
+            )
             return False
         success = bool(result.get('success'))
         error_text = False
@@ -908,6 +1010,17 @@ class PaymentTransaction(models.Model):
                 error_text or 'Falló el envío del webhook al comercio.',
                 is_error=False,
                 operation='notify_merchant',
+            )
+            self._cashea_audit(
+                'webhook_failed',
+                'Webhook al comercio fallido',
+                {'event_type': event_type, 'error': (error_text or '')[:300]},
+            )
+        else:
+            self._cashea_audit(
+                'webhook_sent',
+                'Webhook al comercio enviado',
+                {'event_type': event_type},
             )
         return success
 

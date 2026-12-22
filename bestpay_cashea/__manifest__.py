@@ -1,6 +1,6 @@
 {
     'name': 'BestPay - Cashea',
-    'version': '19.0.1.1.0',
+    'version': '19.0.1.2.0',
     'category': 'Accounting/Payment',
     'summary': 'Integración Cashea Web Checkout Direct API para BestPay',
     'author': 'Steam Solution',
@@ -21,6 +21,11 @@
     ],
     'external_dependencies': {
         'python': ['requests'],
+    },
+    'assets': {
+        'web.assets_backend': [
+            'bestpay_cashea/static/src/css/cashea_backend.css',
+        ],
     },
     'post_init_hook': 'post_init_hook',
     'installable': True,

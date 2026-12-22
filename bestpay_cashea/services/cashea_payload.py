@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import re
+from decimal import Decimal, ROUND_HALF_UP
 
 from odoo import _
 from odoo.exceptions import UserError
@@ -197,3 +198,182 @@ def normalize_plan_stores(response):
                 'installments': installments,
             })
     return stores
+
+
+def _parse_scheduled_date(value):
+    if not value:
+        return False
+    text = str(value).strip()
+    if len(text) >= 10 and text[4] == '-' and text[7] == '-':
+        return text[:10]
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(
+            text.replace('Z', '+00:00')).date().isoformat()
+    except Exception:
+        return False
+
+
+def build_installment_rows(response):
+    """Construye filas de pagos del plan para la tabla Cashea."""
+    stores = normalize_plan_stores(response)
+    rows = []
+    for store in stores:
+        initial = None
+        regular = []
+        for item in store.get('installments') or []:
+            if not isinstance(item, dict):
+                continue
+            raw_number = (
+                item.get('installmentNumber')
+                if item.get('installmentNumber') is not None
+                else item.get('number')
+            )
+            try:
+                number = int(raw_number)
+            except (TypeError, ValueError):
+                number = None
+            try:
+                raw_amount = float(item.get('amount') or 0)
+            except (TypeError, ValueError):
+                raw_amount = 0.0
+            entry = {
+                'store_id': str(store.get('store_id') or ''),
+                'installment_number': number if number is not None else 0,
+                'concept': 'initial' if number == 0 else 'installment',
+                'scheduled_date': _parse_scheduled_date(
+                    item.get('scheduledPaymentDate')
+                    or item.get('date')),
+                'amount': raw_amount,
+            }
+            if number == 0:
+                initial = entry
+            else:
+                regular.append(entry)
+        if regular:
+            amounts = []
+            for entry in regular:
+                try:
+                    amounts.append(Decimal(str(entry['amount'] or 0)))
+                except Exception:
+                    amounts.append(Decimal('0'))
+            total = sum(amounts, Decimal('0'))
+            rounded = [
+                amount.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+                for amount in amounts
+            ]
+            difference = (
+                total - sum(rounded, Decimal('0'))
+            ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+            if rounded and difference:
+                rounded[-1] += difference
+            for entry, amount in zip(regular, rounded):
+                entry['amount'] = float(amount)
+        if initial:
+            rows.append(initial)
+        rows.extend(regular)
+    rows.sort(key=lambda row: row.get('installment_number', 0))
+    return rows
+
+
+def compact_request_summary(payload, params=None):
+    """Resumen mínimo del request a Cashea, sin PII ni productos completos."""
+    summary = {}
+    if isinstance(payload, dict):
+        for key in ('amount', 'currency', 'external_reference'):
+            if payload.get(key) not in (None, ''):
+                summary[key] = payload.get(key)
+        orders = payload.get('orders')
+        if isinstance(orders, list) and orders and isinstance(orders[0], dict):
+            first_order = orders[0]
+            if first_order.get('storeId') is not None:
+                summary['store_id'] = first_order.get('storeId')
+            products = first_order.get('products')
+            if isinstance(products, list) and products:
+                summary['products_count'] = len(products)
+                first_product = (
+                    products[0] if isinstance(products[0], dict) else {})
+                for key in ('quantity', 'price', 'tax', 'discount'):
+                    if first_product.get(key) is not None:
+                        summary['product_' + key] = first_product.get(key)
+        for key in (
+            'installmentPlan', 'installmentPlanId', 'invoiceId',
+            'deliveryMethod', 'externalClientId', 'deliveryPrice',
+        ):
+            if payload.get(key) not in (None, ''):
+                summary[key] = payload.get(key)
+    if params:
+        safe_params = {
+            key: value for key, value in params.items()
+            if str(key).lower() not in (
+                'identificationnumber', 'identification_number', 'email')
+        }
+        if safe_params:
+            summary['params'] = safe_params
+    return summary or None
+
+
+def compact_response_summary(body):
+    """Resumen mínimo del response de Cashea para los logs."""
+    if body in (None, '', False):
+        return None
+    if isinstance(body, list):
+        stores = []
+        for store in body:
+            if not isinstance(store, dict):
+                continue
+            installments = []
+            for item in store.get('installments') or []:
+                if not isinstance(item, dict):
+                    continue
+                inst = {}
+                for key in (
+                    'installmentNumber', 'amount', 'scheduledPaymentDate',
+                ):
+                    if item.get(key) is not None:
+                        inst[key] = item.get(key)
+                installments.append(inst)
+            stores.append({
+                'storeId': store.get('storeId'),
+                'installments': installments,
+            })
+        return stores or None
+    if isinstance(body, dict):
+        summary = {}
+        for key in (
+            'idNumber', 'status', 'downPayment', 'financedAmount',
+            'installmentPlanId', 'deliveryMethod', 'externalClientId',
+            'message', 'statusCode', 'error',
+        ):
+            if body.get(key) not in (None, ''):
+                summary[key] = body.get(key)
+        details = body.get('orderDetails')
+        if isinstance(details, dict):
+            detail_summary = {}
+            for key in (
+                'downPayment', 'financedAmount', 'installmentPlanId',
+                'deliveryMethod', 'externalClientId',
+            ):
+                if details.get(key) not in (None, ''):
+                    detail_summary[key] = details.get(key)
+            orders = details.get('orders')
+            if isinstance(orders, list) and orders and isinstance(
+                    orders[0], dict):
+                first_order = orders[0]
+                for key in (
+                    'idNumber', 'storeId', 'invoiceId', 'channel',
+                    'downPayment', 'financedAmount',
+                ):
+                    if first_order.get(key) not in (None, ''):
+                        detail_summary[key] = first_order.get(key)
+                data = first_order.get('data')
+                if isinstance(data, dict):
+                    for key in (
+                        'deliveryMethod', 'deliveryPrice', 'externalClientId',
+                    ):
+                        if data.get(key) not in (None, ''):
+                            detail_summary['data_' + key] = data.get(key)
+            if detail_summary:
+                summary['orderDetails'] = detail_summary
+        return summary or None
+    return str(body)[:500]

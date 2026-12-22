@@ -5,3 +5,5 @@ from . import res_partner
 from . import payment_transaction
 from . import checkout_session
 from . import cashea_log
+from . import cashea_installment
+from . import cashea_audit

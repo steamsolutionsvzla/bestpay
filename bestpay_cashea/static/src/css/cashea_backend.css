@@ -1,0 +1,10 @@
+.o_form_view .o_field_widget.o_ace_view_editor {
+    display: block !important;
+    width: 100% !important;
+    min-width: 0 !important;
+}
+
+.o_form_view .o_field_widget.o_ace_view_editor > .w-100,
+.o_form_view .o_field_widget.o_ace_view_editor .ace_editor {
+    width: 100% !important;
+}

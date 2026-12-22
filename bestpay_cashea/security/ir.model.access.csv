@@ -1,3 +1,7 @@
 id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
 access_bestpay_cashea_log_user,access.bestpay.cashea.log.user,model_bestpay_cashea_log,base.group_user,1,0,0,0
 access_bestpay_cashea_log_system,access.bestpay.cashea.log.system,model_bestpay_cashea_log,base.group_system,1,1,1,1
+access_bestpay_cashea_installment_user,access.bestpay.cashea.installment.user,model_bestpay_cashea_installment,base.group_user,1,0,0,0
+access_bestpay_cashea_installment_system,access.bestpay.cashea.installment.system,model_bestpay_cashea_installment,base.group_system,1,1,1,1
+access_bestpay_cashea_audit_user,access.bestpay.cashea.audit.user,model_bestpay_cashea_audit,base.group_user,1,0,0,0
+access_bestpay_cashea_audit_system,access.bestpay.cashea.audit.system,model_bestpay_cashea_audit,base.group_system,1,1,1,1

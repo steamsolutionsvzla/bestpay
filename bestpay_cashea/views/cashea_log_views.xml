@@ -37,22 +37,20 @@
                             <field name="duration_ms" readonly="1"/>
                         </group>
                     </group>
-                    <group string="Error">
-                        <field name="error" readonly="1" nolabel="1"
-                               invisible="not error"/>
+                    <group string="Error" invisible="not error">
+                        <field name="error" colspan="2" readonly="1" nolabel="1"/>
                     </group>
-                    <group string="Request enviado a Cashea">
-                        <field name="request_params" readonly="1" nolabel="1"
-                               widget="ace" options="{'mode': 'javascript'}"
-                               invisible="not request_params"/>
-                        <field name="request_payload" readonly="1" nolabel="1"
-                               widget="ace" options="{'mode': 'javascript'}"
-                               invisible="not request_payload"/>
+                    <group string="Request resumido"
+                           invisible="not request_payload">
+                        <field name="request_payload" colspan="2" readonly="1"
+                               nolabel="1" widget="ace"
+                               options="{'mode': 'javascript'}"/>
                     </group>
-                    <group string="Respuesta de Cashea">
-                        <field name="response_body" readonly="1" nolabel="1"
-                               widget="ace" options="{'mode': 'javascript'}"
-                               invisible="not response_body"/>
+                    <group string="Response resumido"
+                           invisible="not response_body">
+                        <field name="response_body" colspan="2" readonly="1"
+                               nolabel="1" widget="ace"
+                               options="{'mode': 'javascript'}"/>
                     </group>
                 </sheet>
             </form>
